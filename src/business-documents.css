@@ -7,3 +7,8 @@
 .business-document-dialog .dialog-actions { flex-wrap: wrap; }
 .business-document-error { margin-top: 10px; color: #982426; }
 .business-document-print { position: fixed; inset: auto auto 0 0; width: 1px; height: 1px; border: 0; opacity: 0; pointer-events: none; }
+.agreement-pdf-dialog { width: min(830px, calc(100% - 24px)); }
+.agreement-pdf-dialog h2 { font-size: 1.25rem; }
+.agreement-pdf-note, .agreement-pdf-status { margin: 5px 0 12px; color: var(--muted); font-size: .875rem; }
+.agreement-pdf-dialog iframe { width: 100%; height: min(64dvh, 850px); border: 1px solid var(--line); border-radius: 8px; }
+.agreement-pdf-dialog [hidden] { display: none; }

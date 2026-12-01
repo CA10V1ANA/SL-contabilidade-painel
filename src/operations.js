@@ -529,30 +529,42 @@ function normalizedDocument(value) {
   return String(value ?? '').replace(/[^a-z0-9]/gi, '').toUpperCase();
 }
 
-function agreementFields(terms) {
-  return textAreaField('scope', 'Serviços contratados', terms?.scope, { maxlength: 1500 }) +
-    textAreaField('fees', 'Honorários e condições de pagamento', terms?.fees, { maxlength: 600, wide: false }) +
-    textAreaField('duration', 'Prazo ou vigência', terms?.duration, { maxlength: 600, wide: false }) +
-    textAreaField('conditions', 'Responsabilidades e demais condições', terms?.conditions, { maxlength: 2000 });
+let agreementIssuerCpf = '';
+
+function representativeFields(client) {
+  return stringField('legalRepresentativeName', 'Nome do representante legal', client?.legalRepresentativeName) +
+    stringField('legalRepresentativeCpf', 'CPF do representante legal', client?.legalRepresentativeCpf, { maxlength: 14 });
 }
 
-function agreementPreview(ctx, client, terms) {
-  return () => openServiceAgreement({ client, terms, issuedOn: ctx.reference || today(), isPreview: ctx.isPreview });
+function issuerCpfField(ctx) {
+  if (ctx.isPreview || agreementIssuerCpf) return '';
+  return stringField('issuerCpf', 'CPF do representante da SL (uma vez por aba)', '', { required: true, maxlength: 14, wide: true });
+}
+
+function validOptionalCpf(value) {
+  return !value || /^\d{11}$/.test(value.replace(/[.\-\s]/g, ''));
+}
+
+function agreementPreview(ctx, client, issuerCpf) {
+  if (issuerCpf) agreementIssuerCpf = issuerCpf;
+  return () => openServiceAgreement({ client, issuerCpf: agreementIssuerCpf, isPreview: ctx.isPreview });
 }
 
 function editAgreement(ctx, client) {
   if (!client) return;
-  openForm('Gerar contrato', 'Revise as condições da prestação de serviços para ' + client.name + '.',
-    agreementFields(client.agreementTerms), 'Gerar minuta', async terms => {
+  openForm('Gerar contrato', 'Confira o representante legal de ' + client.name + '.',
+    representativeFields(client) + issuerCpfField(ctx), 'Gerar contrato', async ({ issuerCpf, ...representative }) => {
+      if (!validOptionalCpf(representative.legalRepresentativeCpf)) return 'Confira o CPF do representante legal.';
+      if (!validOptionalCpf(issuerCpf)) return 'Confira o CPF do representante da SL.';
       let registered;
       await editOperations(ctx, current => {
         const existing = current.clients.find(entry => entry.id === client.id);
         if (!existing) throw new Error('O cadastro desta empresa está indisponível.');
-        const history = [...(existing.history || []), userAudit(ctx, 'Minuta de contrato gerada')];
-        registered = { ...existing, agreementTerms: terms, history };
+        const history = [...(existing.history || []), userAudit(ctx, 'Contrato solicitado')];
+        registered = { ...existing, ...representative, history };
         return { ...current, clients: current.clients.map(entry => entry.id === client.id ? registered : entry) };
       });
-      return agreementPreview(ctx, registered, terms);
+      return agreementPreview(ctx, registered, issuerCpf);
     });
 }
 
@@ -588,15 +600,16 @@ function editClient(ctx, client) {
     stringField('address', 'Endereço', client?.address, { maxlength: 250, wide: true }) +
     selectField('billingCompanyId', 'Empresa que centraliza o pagamento mensal', payerOptions, client?.billingCompanyId, { wide: true }) +
     textAreaField('billingNote', 'Observação sobre o recebimento mensal', client?.billingNote, { rows: 2 }) +
-    (client ? '' : '<fieldset class="ops-agreement-fields ops-wide"><legend>Condições do contrato</legend>' +
-      '<p>Campos opcionais. Você pode completar a minuta pela ficha da empresa.</p>' + agreementFields() + '</fieldset>'),
-    client ? 'Salvar cadastro' : 'Cadastrar e gerar contrato', async ({ scope, fees, duration, conditions, ...values }) => {
+    '<fieldset class="ops-agreement-fields ops-wide"><legend>Dados para o contrato</legend>' +
+      representativeFields(client) + (client ? '' : issuerCpfField(ctx)) + '</fieldset>',
+    client ? 'Salvar cadastro' : 'Cadastrar e gerar contrato', async ({ issuerCpf, ...values }) => {
       if (!values.name) return 'Informe o nome da empresa.';
+      if (!validOptionalCpf(values.legalRepresentativeCpf)) return 'Confira o CPF do representante legal.';
+      if (!validOptionalCpf(issuerCpf)) return 'Confira o CPF do representante da SL.';
       const cnpj = normalizedDocument(values.cnpj);
       if (values.cnpj && (cnpj.length !== 14 || !/^\d{2}$/.test(cnpj.slice(-2)))) return 'Confira o formato do CNPJ.';
       const legal = normalize(values.legalName);
       const id = client?.id || registerId();
-      const agreementTerms = { scope, fees, duration, conditions };
       let company;
       await editOperations(ctx, current => {
         const duplicate = current.clients.find(entry => entry.id !== id &&
@@ -607,14 +620,14 @@ function editClient(ctx, client) {
         if (client && !previous) throw new Error('O cadastro desta empresa está indisponível.');
         if (values.billingCompanyId !== previous?.billingCompanyId) validateBillingCompany(current.clients, id, values.billingCompanyId);
         const history = [...(previous?.history || []), userAudit(ctx, client ? 'Cadastro atualizado' : 'Cadastro criado')];
-        if (!client) history.push(userAudit(ctx, 'Minuta de contrato gerada'));
-        company = { ...previous, ...values, id, history, ...(!client && { agreementTerms }) };
+        if (!client) history.push(userAudit(ctx, 'Contrato solicitado'));
+        company = { ...previous, ...values, id, history };
         return {
           ...current, clients: previous ? current.clients.map(entry => entry.id === id ? company : entry) : [...current.clients, company],
         };
       });
       ctx.navigate('clientes', { clientId: id });
-      if (!client) return agreementPreview(ctx, company, agreementTerms);
+      if (!client) return agreementPreview(ctx, company, issuerCpf);
     });
 }
 

@@ -5,11 +5,10 @@ import paperStyles from './document-paper.css?inline';
 import './business-documents.css';
 
 function officeIdentity(isPreview) {
-  const { VITE_SL_DOCUMENT_LEGAL_NAME, VITE_SL_DOCUMENT_CNPJ, VITE_SL_DOCUMENT_CRC } = import.meta.env;
+  const { VITE_SL_DOCUMENT_LEGAL_NAME, VITE_SL_DOCUMENT_CNPJ } = import.meta.env;
   return {
     name: (!isPreview && VITE_SL_DOCUMENT_LEGAL_NAME?.trim()) || 'SL Contabilidade & Coworking',
     cnpj: isPreview ? '' : VITE_SL_DOCUMENT_CNPJ?.trim(),
-    crc: isPreview ? '' : VITE_SL_DOCUMENT_CRC?.trim(),
   };
 }
 
@@ -20,10 +19,6 @@ function formatDate(date) {
 function fields(entries) {
   return `<dl class="paper-fields">${entries.filter(([, value]) => value).map(([label, value]) =>
     `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>`;
-}
-
-function section(heading, text) {
-  return text ? `<section><h2>${escape(heading)}</h2><p>${escape(text)}</p></section>` : '';
 }
 
 function signature(label, name) {
@@ -82,28 +77,55 @@ function openDocument({ title, marker, content, isPreview }) {
   dialog.showModal();
 }
 
-export function openServiceAgreement({ client, terms, issuedOn, isPreview }) {
-  const name = client.legalName || client.name;
-  const office = officeIdentity(isPreview);
-  openDocument({
-    title: 'Contrato de prestação de serviços',
-    marker: 'Minuta para revisão',
-    isPreview,
-    content: `
-      <section><h2>Contratante</h2>${fields([
-        ['Nome ou razão social', name], ['CNPJ', client.cnpj], ['Endereço', client.address],
-        ['Contato', client.contactName], ['E-mail', client.email],
-      ])}</section>
-      <section><h2>Contratada</h2>${fields([
-        ['Nome ou razão social', office.name], ['CNPJ', office.cnpj], ['Registro no CRC', office.crc],
-      ])}</section>
-      ${section('Serviços contratados', terms.scope)}
-      ${section('Honorários e condições de pagamento', terms.fees)}
-      ${section('Vigência', terms.duration)}
-      ${section('Responsabilidades e demais condições', terms.conditions)}
-      <p class="paper-date">Minuta gerada em ${escape(formatDate(issuedOn))}</p>
-      <div class="paper-signatures">${signature('Contratante', name)}${signature('Contratada', office.name)}</div>`,
-  });
+export function openServiceAgreement({ client, issuerCpf, isPreview }) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'app-dialog business-document-dialog agreement-pdf-dialog';
+  dialog.setAttribute('aria-labelledby', 'agreement-pdf-heading');
+  dialog.innerHTML = `<h2 id="agreement-pdf-heading">Contrato de prestação de serviços</h2>
+    <p class="agreement-pdf-note">${escape(client.legalName || client.name)} · Modelo da SL</p>
+    <p class="agreement-pdf-status" role="status">Preparando o PDF…</p>
+    <iframe title="Prévia do contrato de prestação de serviços" hidden></iframe>
+    <div class="dialog-actions">
+      <button type="button" class="button button-secondary" data-close>Fechar</button>
+      <a class="button button-primary" download="contrato-prestacao-de-servicos.pdf" hidden>Baixar PDF</a>
+      <button type="button" class="button button-primary" data-retry hidden>Tentar novamente</button>
+    </div>`;
+
+  const status = dialog.querySelector('[role="status"]');
+  const frame = dialog.querySelector('iframe');
+  const download = dialog.querySelector('[download]');
+  const retry = dialog.querySelector('[data-retry]');
+  let pdfUrl;
+
+  async function generate() {
+    retry.hidden = true;
+    status.textContent = 'Preparando o PDF…';
+    try {
+      const { createServiceAgreement } = await import('./service-agreement.js');
+      const pdf = await createServiceAgreement(client, issuerCpf, isPreview);
+      if (!dialog.open) return;
+      pdfUrl = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+      frame.src = pdfUrl;
+      frame.hidden = false;
+      download.href = pdfUrl;
+      download.hidden = false;
+      status.textContent = 'PDF disponível para baixar.';
+    } catch (error) {
+      if (!dialog.open) return;
+      status.textContent = error.message.startsWith('A identificação') ? error.message : 'Não foi possível preparar o PDF do contrato.';
+      retry.hidden = false;
+    }
+  }
+
+  dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
+  retry.addEventListener('click', generate);
+  dialog.addEventListener('close', () => {
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+    dialog.remove();
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  void generate();
 }
 
 export function openSettlementReceipt({ title, settlement, serviceName, isPreview }) {
