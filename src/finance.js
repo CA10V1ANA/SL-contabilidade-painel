@@ -174,7 +174,7 @@ export function listTitles(finance, filters = {}) {
 }
 
 export function listMovements(finance, filters = {}) {
-  const { start, end, reference = localDate(), accountId, direction } = filters;
+  const { start, end, reference = localDate(), accountId, direction, clientId, serviceId } = filters;
   const query = textKey(filters.query);
   const titleIndex = new Map(finance.titles.map((title) => [title.id, title]));
   const reversed = new Set(finance.settlements.filter((movement) => movement.kind === 'reversal' && movement.date <= reference).map((movement) => movement.originalId));
@@ -193,6 +193,8 @@ export function listMovements(finance, filters = {}) {
       };
     })
     .filter((movement) => (!direction || direction === 'all' || movement.direction === direction)
+      && (!clientId || movement.title.clientId === clientId)
+      && (!serviceId || movement.title.serviceId === serviceId)
       && (!query || textKey(`${movement.titleId} ${movement.description} ${movement.party} ${movement.author} ${movement.reason ?? ''}`).includes(query)))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }
@@ -317,7 +319,7 @@ export function createTitle(finance, input) {
   const sequence = finance.titles.reduce((maximum, title) => /^sl-\d+$/.test(title.id)
     ? Math.max(maximum, Number(title.id.slice(3))) : maximum, 1048);
   const title = {
-    id: `sl-${sequence + 1}`, direction, description, party, category, dueDate, issuedDate,
+    id: `sl-${sequence + 1}`, direction, description, party, partyDocument: input.partyDocument || null, category, dueDate, issuedDate,
     competence: input.competence || dueDate.slice(0, 7), amount, accountId, expectedDate,
     clientId: input.clientId || null, serviceId: input.serviceId || null,
     origin: 'Manual', author: input.author || demoAuthor, requestId: requestId || null,

@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { escapeHtml as esc } from './shared.js';
+import { openServiceAgreement } from './business-documents.js';
 
 const stages = {
   new: 'Novo',
@@ -103,7 +104,9 @@ export function createOperations(reference = today()) {
   const clients = clientDirectory.map(([id, name, contactName, segment, status = 'active']) => ({
     id, name, contactName, segment, status,
     legalName: status === 'provisional' ? '' : name,
-    cnpj: '', phone: '', email: id + '@exemplo.test', payerName: '',
+    cnpj: '', address: '', phone: '', email: id + '@exemplo.test', payerName: '',
+    billingCompanyId: id === 'brisa' ? 'nexo' : '',
+    billingNote: id === 'brisa' ? 'As duas empresas pertencem ao mesmo grupo. Serviços avulsos podem ter cobrança própria.' : '',
     history: [audit('Cadastro criado', '', 'Equipe SL', offsetDate(reference, -28) + 'T15:00:00Z')],
   }));
 
@@ -258,18 +261,29 @@ function hasTitle(ctx, filters) {
 }
 
 function renderClient(area, ctx, client) {
-  const related = ctx.state.operations.processes.filter(process => process.clientId === client.id);
+  const { clients, processes } = ctx.state.operations;
+  const related = processes.filter(process => process.clientId === client.id);
+  const billingCompany = clients.find(entry => entry.id === client.billingCompanyId);
   const pending = related.flatMap(process => process.checklist).filter(item => !completedItems.includes(item.status));
   const activity = [...client.history, ...related.flatMap(process => process.history)];
   const identity = details([
     ['Razão social', client.legalName], ['CNPJ', client.cnpj], ['Segmento', client.segment],
     ['Contato do atendimento', client.contactName], ['E-mail', client.email],
     ['Telefone', client.phone], ['Responsável pelo pagamento', client.payerName || client.contactName],
+    ...(client.address ? [['Endereço', client.address]] : []),
   ]);
+  const billing = client.billingCompanyId || client.billingNote ?
+    '<section class="ops-billing"><div><h3>Recebimento mensal</h3>' +
+    (billingCompany ? '<p>Pagamento centralizado em <strong>' + esc(billingCompany.name) + '</strong>.</p>' : '') +
+    (client.billingCompanyId && !billingCompany ? '<p>A empresa pagadora vinculada está indisponível.</p>' : '') +
+    (client.billingNote ? '<p class="ops-billing-note">' + esc(client.billingNote) + '</p>' : '') + '</div>' +
+    (billingCompany ? action('Ficha da empresa pagadora', 'client-detail', billingCompany.id) : '') + '</section>' : '';
 
   area.innerHTML = '<div class="ops-back">' + action('Voltar para clientes', 'back-clients') + '</div>' +
-    '<section class="panel ops-panel">' + sectionHeading(client.name, client.status === 'provisional' ? 'Cadastro provisório' : 'Cadastro ativo', action('Editar cadastro', 'edit-client', client.id, true)) +
-    identity + '</section>' +
+    '<section class="panel ops-panel">' + sectionHeading(client.name, client.status === 'provisional' ? 'Cadastro provisório' : 'Cadastro ativo',
+      '<div class="ops-heading-actions">' + action('Gerar contrato', 'client-agreement', client.id) +
+        action('Editar cadastro', 'edit-client', client.id, true) + '</div>') +
+    identity + billing + '</section>' +
     '<div class="ops-columns"><section class="panel ops-panel">' +
     sectionHeading('Atendimentos', pending.length + (pending.length === 1 ? ' item pendente no checklist' : ' itens pendentes nos checklists'), action('Novo atendimento', 'new-process', client.id)) +
     (related.length ? '<ul class="ops-related">' + related.map(process => '<li><div><strong>' + esc(process.title) + '</strong><small>' + esc(process.nextAction) + '</small></div>' +
@@ -332,9 +346,10 @@ function renderProcess(area, ctx, process) {
     (checklist ? '<ul class="ops-related">' + checklist + '</ul>' : '<p class="ops-empty">Este atendimento ainda não tem itens de checklist.</p>') +
     '</section>' + (ctx.canAccessFinance === false ? '' : '<section class="panel ops-panel">' +
     sectionHeading('Cobranças vinculadas', 'Veja os honorários deste atendimento.') +
+    '<div class="ops-panel-actions">' +
     (hasTitle(ctx, financeFilters) || ctx.canEditFinance === false ? action('Ver cobranças', 'process-finance', process.id, true) :
       action('Criar cobrança', 'create-charge', process.id, true)) +
-    '</section>') + '</div>' +
+    action('Gerar recibo', 'process-receipts', process.id) + '</div></section>') + '</div>' +
     '<section class="panel ops-panel">' + sectionHeading('Histórico do atendimento', 'Alterações, conferências e devoluções.') + auditList(auditRows) + '</section>';
   area.dataset.process = process.id;
 }
@@ -447,9 +462,13 @@ function selectField(name, title, options, value = '', { required = false, wide 
       '>' + esc(label) + '</option>').join('') + '</select></label>';
 }
 
+function textAreaField(name, title, value = '', { maxlength = 400, rows = 3, wide = true } = {}) {
+  return '<label class="' + (wide ? 'ops-wide' : '') + '"><span>' + esc(title) +
+    '</span><textarea name="' + esc(name) + '" maxlength="' + maxlength + '" rows="' + rows + '">' + esc(value) + '</textarea></label>';
+}
+
 function reasonField(title = 'Motivo ou justificativa', value = '') {
-  return '<label class="ops-wide ops-reason"><span>' + esc(title) +
-    '</span><textarea name="reason" maxlength="400" rows="3">' + esc(value) + '</textarea></label>';
+  return textAreaField('reason', title, value);
 }
 
 function openForm(title, subtitle, fields, submit, onSubmit, configure) {
@@ -489,15 +508,16 @@ function openForm(title, subtitle, fields, submit, onSubmit, configure) {
       submitButton.disabled = false;
       closeButtons.forEach(button => { button.disabled = false; });
     }
-    if (result) {
+    if (typeof result === 'string' && result) {
       error.textContent = result;
       error.hidden = false;
     } else {
       dialog.close();
+      if (typeof result === 'function') result();
     }
   });
   dialog.showModal();
-  form.querySelector('input, select')?.focus();
+  form.querySelector('input, select, textarea')?.focus();
 }
 
 function registerId() {
@@ -509,7 +529,51 @@ function normalizedDocument(value) {
   return String(value ?? '').replace(/[^a-z0-9]/gi, '').toUpperCase();
 }
 
+function agreementFields(terms) {
+  return textAreaField('scope', 'Serviços contratados', terms?.scope, { maxlength: 1500 }) +
+    textAreaField('fees', 'Honorários e condições de pagamento', terms?.fees, { maxlength: 600, wide: false }) +
+    textAreaField('duration', 'Prazo ou vigência', terms?.duration, { maxlength: 600, wide: false }) +
+    textAreaField('conditions', 'Responsabilidades e demais condições', terms?.conditions, { maxlength: 2000 });
+}
+
+function agreementPreview(ctx, client, terms) {
+  return () => openServiceAgreement({ client, terms, issuedOn: ctx.reference || today(), isPreview: ctx.isPreview });
+}
+
+function editAgreement(ctx, client) {
+  if (!client) return;
+  openForm('Gerar contrato', 'Revise as condições da prestação de serviços para ' + client.name + '.',
+    agreementFields(client.agreementTerms), 'Gerar minuta', async terms => {
+      let registered;
+      await editOperations(ctx, current => {
+        const existing = current.clients.find(entry => entry.id === client.id);
+        if (!existing) throw new Error('O cadastro desta empresa está indisponível.');
+        const history = [...(existing.history || []), userAudit(ctx, 'Minuta de contrato gerada')];
+        registered = { ...existing, agreementTerms: terms, history };
+        return { ...current, clients: current.clients.map(entry => entry.id === client.id ? registered : entry) };
+      });
+      return agreementPreview(ctx, registered, terms);
+    });
+}
+
+function validateBillingCompany(clients, clientId, billingCompanyId) {
+  if (!billingCompanyId) return;
+  const byId = new Map(clients.map(client => [client.id, client]));
+  const selected = byId.get(billingCompanyId);
+  if (!selected || selected.status === 'archived') throw new Error('Selecione uma empresa pagadora disponível.');
+  const visited = new Set([clientId]);
+  for (let id = billingCompanyId; id; id = byId.get(id)?.billingCompanyId) {
+    if (visited.has(id)) throw new Error('O vínculo de recebimento não pode formar um ciclo entre empresas.');
+    visited.add(id);
+  }
+}
+
 function editClient(ctx, client) {
+  const payers = ctx.state.operations.clients.filter(entry => entry.id !== client?.id && entry.status !== 'archived');
+  const payerOptions = [['', 'Sem empresa pagadora vinculada'], ...payers.map(entry => [entry.id, entry.name])];
+  if (client?.billingCompanyId && !payers.some(entry => entry.id === client.billingCompanyId)) {
+    payerOptions.push([client.billingCompanyId, 'Empresa vinculada indisponível']);
+  }
   openForm(client ? 'Editar cadastro' : 'Novo cliente',
     'Informe os dados usados para acompanhar a empresa e o atendimento.',
     stringField('name', 'Nome da empresa', client?.name, { required: true, wide: true }) +
@@ -520,26 +584,37 @@ function editClient(ctx, client) {
     stringField('contactName', 'Nome do contato', client?.contactName) +
     stringField('payerName', 'Responsável pelo pagamento, se diferente', client?.payerName) +
     stringField('email', 'E-mail', client?.email, { type: 'email' }) +
-    stringField('phone', 'Telefone', client?.phone, { type: 'tel', maxlength: 30 }),
-    client ? 'Salvar cadastro' : 'Cadastrar empresa', async values => {
+    stringField('phone', 'Telefone', client?.phone, { type: 'tel', maxlength: 30 }) +
+    stringField('address', 'Endereço', client?.address, { maxlength: 250, wide: true }) +
+    selectField('billingCompanyId', 'Empresa que centraliza o pagamento mensal', payerOptions, client?.billingCompanyId, { wide: true }) +
+    textAreaField('billingNote', 'Observação sobre o recebimento mensal', client?.billingNote, { rows: 2 }) +
+    (client ? '' : '<fieldset class="ops-agreement-fields ops-wide"><legend>Condições do contrato</legend>' +
+      '<p>Campos opcionais. Você pode completar a minuta pela ficha da empresa.</p>' + agreementFields() + '</fieldset>'),
+    client ? 'Salvar cadastro' : 'Cadastrar e gerar contrato', async ({ scope, fees, duration, conditions, ...values }) => {
       if (!values.name) return 'Informe o nome da empresa.';
       const cnpj = normalizedDocument(values.cnpj);
       if (values.cnpj && (cnpj.length !== 14 || !/^\d{2}$/.test(cnpj.slice(-2)))) return 'Confira o formato do CNPJ.';
       const legal = normalize(values.legalName);
       const id = client?.id || registerId();
+      const agreementTerms = { scope, fees, duration, conditions };
+      let company;
       await editOperations(ctx, current => {
         const duplicate = current.clients.find(entry => entry.id !== id &&
           (normalize(entry.name) === normalize(values.name) || (legal && normalize(entry.legalName) === legal) ||
             (cnpj && normalizedDocument(entry.cnpj) === cnpj)));
         if (duplicate) throw new Error('Já existe um cadastro para ' + duplicate.name + '.');
         const previous = current.clients.find(entry => entry.id === id);
+        if (client && !previous) throw new Error('O cadastro desta empresa está indisponível.');
+        if (values.billingCompanyId !== previous?.billingCompanyId) validateBillingCompany(current.clients, id, values.billingCompanyId);
         const history = [...(previous?.history || []), userAudit(ctx, client ? 'Cadastro atualizado' : 'Cadastro criado')];
-        const company = { ...values, id, history };
+        if (!client) history.push(userAudit(ctx, 'Minuta de contrato gerada'));
+        company = { ...previous, ...values, id, history, ...(!client && { agreementTerms }) };
         return {
           ...current, clients: previous ? current.clients.map(entry => entry.id === id ? company : entry) : [...current.clients, company],
         };
       });
       ctx.navigate('clientes', { clientId: id });
+      if (!client) return agreementPreview(ctx, company, agreementTerms);
     });
 }
 
@@ -690,7 +765,7 @@ async function toggleTask(ctx, id) {
 }
 
 const writeActions = new Set([
-  'new-client', 'edit-client', 'new-process', 'edit-process', 'edit-item',
+  'new-client', 'edit-client', 'client-agreement', 'new-process', 'edit-process', 'edit-item',
   'new-partner', 'new-service', 'edit-service', 'new-task', 'toggle-task',
 ]);
 
@@ -707,6 +782,9 @@ async function handleAction(area, ctx, button) {
     case 'back-services': ctx.navigate('servicos'); break;
     case 'process-detail': ctx.navigate('servicos', { processId: id }); break;
     case 'catalog': ctx.navigate('servicos', { view: 'catalogo' }); break;
+    case 'process-receipts':
+      if (process) ctx.navigate('financeiro', { clientId: process.clientId, serviceId: process.id, receipts: true });
+      break;
     case 'process-finance':
     case 'create-charge':
       if (process) ctx.navigate('financeiro', {
@@ -715,6 +793,7 @@ async function handleAction(area, ctx, button) {
       break;
     case 'new-client': editClient(ctx); break;
     case 'edit-client': editClient(ctx, clients.find(entry => entry.id === id)); break;
+    case 'client-agreement': editAgreement(ctx, clients.find(entry => entry.id === id)); break;
     case 'new-process': editProcess(ctx, null, id); break;
     case 'edit-process': editProcess(ctx, process); break;
     case 'edit-item': editChecklistItem(ctx, process, process?.checklist.find(item => item.id === id)); break;

@@ -1,0 +1,36 @@
+.document-paper {
+  color: #101934;
+  font: 15px/1.5 Manrope, "Segoe UI", Arial, sans-serif;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.document-paper p,
+.document-paper h1,
+.document-paper h2,
+.document-paper dl,
+.document-paper dd { margin: 0; }
+
+.paper-header { padding-block-end: 16px; border-block-end: 2px solid #123fe0; }
+.paper-header h1 { font-size: 1.7rem; line-height: 1.2; text-wrap: balance; }
+.document-paper .paper-brand { margin-bottom: 12px; color: #123fe0; font-weight: 800; }
+.paper-brand span { font-weight: 600; }
+.document-paper .paper-marker { margin-bottom: 5px; color: #596680; font-size: .82rem; font-weight: 700; }
+.document-paper section { margin-top: 18px; }
+.document-paper h2 { margin-bottom: 5px; font-size: 1rem; break-after: avoid; }
+.document-paper section > p { white-space: pre-wrap; }
+.paper-fields { display: grid; gap: 5px; }
+.paper-fields > div { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 12px; break-inside: avoid; }
+.paper-fields dt { color: #4b5870; }
+.paper-fields dd { font-weight: 650; }
+.document-paper .paper-date { margin-top: 22px; }
+.document-paper .paper-amount { display: grid; margin-top: 18px; }
+.paper-amount span { color: #4b5870; }
+.paper-amount strong { font-size: 1.55rem; }
+.paper-signatures { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 38px; break-inside: avoid; }
+.paper-signature { display: grid; align-content: start; width: min(100%, 260px); padding-block-start: 6px; border-block-start: 1px solid #526079; }
+.paper-signature small { color: #4b5870; }
+
+@media screen and (max-width: 520px) {
+  .paper-fields > div { grid-template-columns: 1fr; gap: 0; }
+}

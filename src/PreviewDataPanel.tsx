@@ -10,7 +10,7 @@ type PreviewTitleRow = { id: string; description: string; party: string };
 
 const groups: Record<PreviewGroup, { title: string; page: Page; add: string; consequence: string }> = {
   titles: { title: 'Lançamentos', page: 'financeiro', add: 'Novo lançamento', consequence: 'As baixas e o histórico do lançamento também serão retirados.' },
-  clients: { title: 'Clientes', page: 'clientes', add: 'Ir para clientes', consequence: 'Os atendimentos, tarefas e lançamentos vinculados também serão retirados.' },
+  clients: { title: 'Clientes', page: 'clientes', add: 'Ir para clientes', consequence: 'Os atendimentos, tarefas e lançamentos vinculados também serão retirados. As fichas de outras empresas que apontam para esta pagadora perderão esse vínculo.' },
   processes: { title: 'Atendimentos', page: 'servicos', add: 'Ir para atendimentos', consequence: 'Os lançamentos vinculados também serão retirados.' },
   tasks: { title: 'Tarefas', page: 'agenda', add: 'Ir para agenda', consequence: 'A tarefa será retirada da agenda desta demonstração.' },
 };

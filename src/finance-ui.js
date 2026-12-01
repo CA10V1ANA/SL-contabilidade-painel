@@ -2,6 +2,7 @@ import {
   categories, createTitle, getTitle, listAudit, listMovements, listTitles, localDate,
   money, reconcileSettlement, recordSettlement, reverseSettlement, shortDate,
 } from './finance.js';
+import { openSettlementReceipt } from './business-documents.js';
 import { icon } from './icons.js';
 import { escapeHtml as e } from './shared.js';
 
@@ -127,12 +128,22 @@ function signedAmount(entry) {
   return Math.abs(entry.amount) * (positive ? 1 : -1);
 }
 
-function renderMovements(finance, entries) {
+function receiptButton(id) {
+  return `<button type="button" class="fin-text-button" data-receipt="${e(id)}">Gerar recibo</button>`;
+}
+
+function renderReceipts(entries) {
+  if (!entries.length) return empty('Ajuste os filtros ou consulte as cobranças para registrar um recebimento vinculado ao atendimento.');
+  return table([['Data efetiva'], ['Cobrança'], ['Recebido', true], ['Recibo']], entries.map(entry => `
+    <tr><td>${e(shortDate(entry.date))}</td><td><button class="fin-row-link" type="button" data-title="${e(entry.titleId)}">${e(entry.party)}</button><small>${e(entry.description)}</small></td>${cellAmount(entry.amount, true)}<td>${receiptButton(entry.id)}</td></tr>`).join(''));
+}
+
+function renderMovements(finance, entries, canIssueReceipt) {
   if (!entries.length) return empty('Nenhuma baixa ou estorno para os filtros selecionados.');
-  return table([['Data efetiva'], ['Lançamento'], ['Tipo'], ['Conta'], ['Conferência'], ['Impacto no caixa', true]], entries.map(entry => {
+  return table([['Data efetiva'], ['Lançamento'], ['Tipo'], ['Conta'], ['Conferência'], ['Impacto no caixa', true], ['Recibo']], entries.map(entry => {
     const account = finance.accounts.find(item => item.id === entry.accountId);
     const status = entry.kind === 'reversal' ? badge('Estorno', 'gold') : entry.reversed ? badge('Estornado', 'red') : entry.reconciledDate ? badge('Conferido', 'green') : badge('A conferir', 'blue');
-    return `<tr><td>${e(shortDate(entry.date))}</td><td><button class="fin-row-link" type="button" data-title="${e(entry.titleId)}">${e(entry.party)}</button><small>${e(entry.description)}</small></td><td>${movementLabel(entry)}</td><td>${e(account?.name ?? 'Conta indisponível')}</td><td>${status}</td>${cellAmount(signedAmount(entry), true)}</tr>`;
+    return `<tr><td>${e(shortDate(entry.date))}</td><td><button class="fin-row-link" type="button" data-title="${e(entry.titleId)}">${e(entry.party)}</button><small>${e(entry.description)}</small></td><td>${movementLabel(entry)}</td><td>${e(account?.name ?? 'Conta indisponível')}</td><td>${status}</td>${cellAmount(signedAmount(entry), true)}<td>${canIssueReceipt(entry) ? receiptButton(entry.id) : '—'}</td></tr>`;
   }).join(''));
 }
 
@@ -153,8 +164,11 @@ export function mountFinance(root, ctx) {
   const historical = reference < localDate();
   const canWrite = !historical && ctx.canEdit !== false;
   const initialPosition = positions[scope.metric];
-  let view = retained?.view || scope.view || initialPosition?.[0] || 'receivable';
+  const isReceiptScope = () => scope.receipts === true || scope.receipts === 'true';
+  let view = retained?.view || (isReceiptScope() ? 'activity' : scope.view || initialPosition?.[0] || 'receivable');
   if (![...tabs.map(([key]) => key), 'all'].includes(view)) view = 'receivable';
+  const reversedIds = new Set(finance.settlements.filter(entry => entry.kind === 'reversal').map(entry => entry.originalId));
+  const canIssueReceipt = entry => entry?.kind === 'settlement' && !reversedIds.has(entry.id);
 
   const notice = announcement;
   announcement = '';
@@ -176,8 +190,11 @@ export function mountFinance(root, ctx) {
   function render() {
     const position = positions[scope.metric];
     const agingLabel = agingLabels[scope.agingKey];
-    const currentTitle = agingLabel || position?.[1] || tabs.find(([key]) => key === view)?.[1] || 'Títulos financeiros';
-    const currentNote = agingLabel ? `Cobranças em aberto na posição de ${shortDate(reference)}.` : position?.[2] ?? `Posição em ${shortDate(reference)}.`;
+    const receipts = isReceiptScope();
+    content.classList.toggle('fin-view--receipts', receipts);
+    const currentTitle = receipts ? 'Recibos do atendimento' : agingLabel || position?.[1] || tabs.find(([key]) => key === view)?.[1] || 'Títulos financeiros';
+    const currentNote = receipts ? 'Cada recebimento registrado gera um recibo próprio.'
+      : agingLabel ? `Cobranças em aberto na posição de ${shortDate(reference)}.` : position?.[2] ?? `Posição em ${shortDate(reference)}.`;
     const direction = view === 'receivable' ? 'receber' : view === 'payable' ? 'pagar' : '';
     const isTitleList = view === 'receivable' || view === 'payable' || view === 'all';
     const showDates = !scope.metric || scope.metric === 'received' || scope.metric === 'paid';
@@ -189,7 +206,8 @@ export function mountFinance(root, ctx) {
     nav.innerHTML = tabs.map(([key, label]) => `<button type="button" class="fin-tab" data-tab="${key}" aria-pressed="${view === key}">${label}</button>`).join('');
     content.innerHTML = `<header class="fin-section-header">
         <div><h2>${e(currentTitle)}</h2><p>${e(currentNote)}</p></div>
-        ${scope.metric || scope.agingKey || scope.clientId || scope.serviceId ? '<button type="button" class="button button-secondary fin-small-button" data-clear-scope>Limpar recorte</button>' : ''}
+        ${receipts ? '<button type="button" class="button button-secondary fin-small-button" data-service-charges>Ver cobranças do atendimento</button>' :
+          scope.metric || scope.agingKey || scope.clientId || scope.serviceId ? '<button type="button" class="button button-secondary fin-small-button" data-clear-scope>Limpar recorte</button>' : ''}
       </header>
       ${scopedClient || scopedProcess ? `<div class="fin-active-scope">${e(scopedClient?.name ?? '')}${scopedClient && scopedProcess ? ' · ' : ''}${e(scopedProcess?.title ?? '')}</div>` : ''}
       ${view === 'activity' && scope.category ? `<div class="fin-active-scope">${e(scope.category)}</div>` : ''}
@@ -239,6 +257,10 @@ export function mountFinance(root, ctx) {
           summary = `<span>${showProjection ? 'Previsto' : 'Em aberto'} <strong>${money(open)}</strong></span>`;
         }
         records = renderTitles(titles, canWrite, view, showProjection);
+      } else if (receipts) {
+        const entries = listMovements(finance, { ...filters, direction: 'receber' }).filter(canIssueReceipt);
+        count = entries.length;
+        records = renderReceipts(entries);
       } else if (view === 'activity') {
         filters.direction = scope.metric === 'received' ? 'receber' : scope.metric === 'paid' ? 'pagar' : '';
         if (scope.metric === 'balance') {
@@ -249,7 +271,7 @@ export function mountFinance(root, ctx) {
         count = movements.length;
         const total = movements.reduce((amount, item) => amount + signedAmount(item), 0);
         summary = `<span>${scope.metric === 'received' ? 'Recebimentos líquidos' : scope.metric === 'paid' ? 'Pagamentos líquidos' : 'Movimentação líquida'} <strong>${money(scope.metric === 'paid' ? -total : total)}</strong></span>`;
-        records = renderMovements(finance, movements);
+        records = renderMovements(finance, movements, canIssueReceipt);
         if (scope.metric === 'balance') {
           const accounts = finance.accounts.filter(account => (!scope.accountId || scope.accountId === 'all' || account.id === scope.accountId) && account.openingDate <= reference);
           const opening = accounts.length && accounts.every(account => account.openingBalance != null) ? accounts.reduce((sum, account) => sum + account.openingBalance, 0) : null;
@@ -266,6 +288,9 @@ export function mountFinance(root, ctx) {
 
     form.addEventListener('submit', event => event.preventDefault());
     form.addEventListener('input', updateResults);
+    content.querySelector('[data-service-charges]')?.addEventListener('click', () => {
+      ctx.navigate('financeiro', { clientId: scope.clientId, serviceId: scope.serviceId });
+    });
     content.querySelector('[data-clear-scope]')?.addEventListener('click', () => {
       scope = {};
       if (view === 'all') view = 'receivable';
@@ -277,10 +302,11 @@ export function mountFinance(root, ctx) {
 
   async function commit(message, write) {
     if (!canWrite) throw new Error('Seu perfil tem acesso de consulta ao financeiro.');
+    let saved;
     try {
       await ctx.updateState(current => {
         const next = structuredClone(current.finance);
-        write(next);
+        saved = write(next);
         retainedScopes.set(sourceFilters, { scope: { ...scope }, view });
         announcement = message;
         return { ...current, finance: next };
@@ -289,6 +315,7 @@ export function mountFinance(root, ctx) {
       if (announcement === message) announcement = '';
       throw error;
     }
+    return saved;
   }
 
   function openDialog(title) {
@@ -309,7 +336,7 @@ export function mountFinance(root, ctx) {
     return { dialog, body: dialog.querySelector('.fin-dialog-body') };
   }
 
-  function reviewForm(body, { confirmLabel, fields, review, submit }) {
+  function reviewForm(body, { confirmLabel, fields, review, submit, afterSave }) {
     body.innerHTML = `<form>${fields}<p class="fin-error" role="alert" hidden></p><div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-cancel>Cancelar</button><button type="submit" class="button button-primary">Revisar</button></div></form><section class="fin-review" hidden></section>`;
     const form = body.querySelector('form');
     const reviewPane = body.querySelector('.fin-review');
@@ -340,18 +367,21 @@ export function mountFinance(root, ctx) {
           confirm.style.minInlineSize = `${Math.ceil(confirm.getBoundingClientRect().width)}px`;
           confirm.disabled = back.disabled = close.disabled = true;
           confirm.textContent = 'Salvando…';
+          let saved;
           try {
-            await submit(values);
+            saved = await submit(values);
             dialog.close();
           } catch (error) {
             feedback.textContent = error.message;
             feedback.hidden = false;
+            return;
           } finally {
             dialog.removeAttribute('aria-busy');
             confirm.disabled = back.disabled = close.disabled = false;
             confirm.textContent = confirmLabel;
             confirm.style.removeProperty('min-inline-size');
           }
+          afterSave?.(saved);
         });
       } catch (error) {
         formError.textContent = error.message;
@@ -359,6 +389,13 @@ export function mountFinance(root, ctx) {
       }
     });
     return form;
+  }
+
+  function openReceipt(title, settlement) {
+    if (!canIssueReceipt(settlement)) return;
+    const process = processes.find(item => item.id === title.serviceId);
+    const serviceName = operations?.services?.find(item => item.id === process?.typeId)?.name;
+    openSettlementReceipt({ title, settlement, serviceName, isPreview: ctx.isPreview });
   }
 
   function openPayment(title) {
@@ -380,6 +417,7 @@ export function mountFinance(root, ctx) {
         };
       },
       submit: values => commit(receiving ? 'Recebimento registrado com sucesso.' : 'Pagamento registrado com sucesso.', next => recordSettlement(next, title.id, values)),
+      afterSave: settlement => openReceipt(title, settlement),
     });
     dialog.showModal();
   }
@@ -398,6 +436,7 @@ export function mountFinance(root, ctx) {
         <label class="fin-wide">Descrição<input name="description" maxlength="120" placeholder="Ex.: Honorários contábeis do mês" required autofocus></label>
         <label class="fin-wide" data-client-field>Cliente cadastrado<select name="clientId">${option('', 'Selecionar cliente (opcional)')}${clients.filter(client => client.status !== 'archived').map(client => option(client.id, client.name, scope.clientId)).join('')}</select></label>
         <label class="fin-wide"><span data-party-label>Cliente ou empresa</span><input name="party" maxlength="100" required></label>
+        <p class="fin-wide fin-billing-note" data-billing-note hidden></p>
         <label class="fin-wide" data-process-field hidden>Atendimento vinculado<select name="serviceId"></select></label>
         <label>Valor (R$)<input name="amount" inputmode="decimal" placeholder="0,00" required></label>
         <label>Conta prevista<select name="accountId" required>${option('', 'Selecione uma conta')}${accountOptions(finance, scope.accountId)}</select></label>
@@ -411,8 +450,11 @@ export function mountFinance(root, ctx) {
         const party = fields.party.trim();
         if (!description || !party) throw new Error('Preencha a descrição e o cliente ou fornecedor.');
         const amount = amountInCents(fields.amount);
+        const matchingCompanies = clients.filter(client => [client.name, client.legalName].some(name => name && searchKey(name) === searchKey(party)));
+        const partyCompany = matchingCompanies.find(client => client.id === clientId) ?? (matchingCompanies.length === 1 ? matchingCompanies[0] : undefined);
+        const partyDocument = direction === 'receber' ? partyCompany?.cnpj : null;
         return {
-          values: { ...fields, description, party, amount, issuedDate: today, author: ctx.actor, requestId, clientId: direction === 'receber' ? clientId : '', serviceId: direction === 'receber' ? serviceId : '' },
+          values: { ...fields, description, party, partyDocument, amount, issuedDate: today, author: ctx.actor, requestId, clientId: direction === 'receber' ? clientId : '', serviceId: direction === 'receber' ? serviceId : '' },
           summary: [['Tipo', direction === 'receber' ? 'Conta a receber' : 'Conta a pagar'], ['Descrição', description], ['Cliente ou fornecedor', party], ['Categoria', fields.category], ['Valor', money(amount)], ['Vencimento', shortDate(fields.dueDate)], ['Conta prevista', finance.accounts.find(item => item.id === fields.accountId)?.name ?? ''], ...(fields.competence ? [['Competência', fields.competence]] : []), ...(fields.expectedDate ? [['Previsão de baixa', shortDate(fields.expectedDate)]] : []), ...(serviceId ? [['Atendimento', processes.find(item => item.id === serviceId)?.title ?? '']] : [])],
         };
       },
@@ -423,6 +465,10 @@ export function mountFinance(root, ctx) {
       const client = clients.find(item => item.id === form.elements.clientId.value);
       const linked = client ? processes.filter(item => item.clientId === client.id) : [];
       if (client) form.elements.party.value = client.name;
+      const billingCompany = clients.find(item => item.id === client?.billingCompanyId);
+      const billingNote = form.querySelector('[data-billing-note]');
+      billingNote.textContent = [billingCompany && `Mensalidade coberta por ${billingCompany.name}.`, client?.billingNote].filter(Boolean).join(' ');
+      billingNote.hidden = !billingNote.textContent;
       form.querySelector('[data-process-field]').hidden = !linked.length || form.elements.direction.value !== 'receber';
       form.elements.serviceId.innerHTML = option('', 'Nenhum') + linked.map(item => option(item.id, item.title, selected)).join('');
     }
@@ -484,7 +530,7 @@ export function mountFinance(root, ctx) {
       ${title.movements.length ? `<ul class="fin-history">${title.movements.map(entry => {
         const isReversal = entry.kind === 'reversal';
         const canReverse = permission && !isReversal && !reversed.has(entry.id) && !entry.reversed;
-        return `<li><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
+        return `<li><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${canIssueReceipt(entry) ? receiptButton(entry.id) : ''}${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
       }).join('')}</ul>` : '<p class="fin-muted">Nenhuma baixa registrada.</p>'}
       <p class="fin-error" role="alert" hidden></p>
       <div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-dismiss>Fechar</button>${permission && title.remaining > 0 ? `<button type="button" class="button button-primary" data-detail-pay>${title.direction === 'receber' ? 'Registrar recebimento' : 'Registrar pagamento'}</button>` : ''}</div>`;
@@ -495,10 +541,14 @@ export function mountFinance(root, ctx) {
     });
     dialog.showModal();
     body.addEventListener('click', async event => {
-      const button = event.target.closest('[data-reverse], [data-reconcile]');
+      const button = event.target.closest('[data-receipt], [data-reverse], [data-reconcile]');
       if (!button) return;
-      const movement = title.movements.find(entry => entry.id === (button.dataset.reverse ?? button.dataset.reconcile));
+      const movement = title.movements.find(entry => entry.id === (button.dataset.receipt ?? button.dataset.reverse ?? button.dataset.reconcile));
       if (!movement) return;
+      if (button.dataset.receipt) {
+        openReceipt(title, movement);
+        return;
+      }
       if (button.dataset.reverse) {
         dialog.close();
         reverse(title, movement);
@@ -523,16 +573,21 @@ export function mountFinance(root, ctx) {
 
   nav.addEventListener('click', event => {
     const tab = event.target.closest('[data-tab]');
-    if (!tab || (tab.dataset.tab === view && !scope.metric)) return;
+    if (!tab || (tab.dataset.tab === view && !scope.metric && !isReceiptScope())) return;
     view = tab.dataset.tab;
     scope = { reference, accountId: scope.accountId };
     render();
     nav.querySelector('[aria-pressed="true"]')?.focus();
   });
   content.addEventListener('click', event => {
+    const receipt = event.target.closest('[data-receipt]');
     const payment = event.target.closest('[data-pay]');
     const title = event.target.closest('[data-title]');
-    if (payment) {
+    if (receipt) {
+      const settlement = finance.settlements.find(entry => entry.id === receipt.dataset.receipt);
+      const record = finance.titles.find(entry => entry.id === settlement?.titleId);
+      if (record) openReceipt(record, settlement);
+    } else if (payment) {
       const record = getTitle(finance, payment.dataset.pay, reference);
       if (record) openPayment(record);
     } else if (title) {

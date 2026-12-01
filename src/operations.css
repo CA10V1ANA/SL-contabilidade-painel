@@ -29,6 +29,9 @@
   margin: 5px 0 0;
 }
 .ops-heading .button, .ops-table .button, .ops-related .button { flex: 0 0 auto; white-space: nowrap; }
+.ops-heading-actions, .ops-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ops-heading-actions { justify-content: flex-end; }
+.ops-panel-actions { padding: 0 24px 23px; }
 .ops-panel > .button { margin: 0 24px 23px; width: fit-content; }
 
 .ops-toolbar {
@@ -155,6 +158,22 @@
 }
 .ops-details dt { color: var(--ops-muted); font-size: .78rem; }
 .ops-details dd { margin: 4px 0 0; font-size: .875rem; font-weight: 700; overflow-wrap: anywhere; }
+.ops-billing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 24px 22px;
+  padding: 13px 15px;
+  border: 1px solid var(--ops-line);
+  border-radius: 8px;
+  background: var(--ops-tint);
+}
+.ops-billing > div { flex: 1 1 200px; min-width: 0; }
+.ops-billing h3 { margin: 0; font-size: .875rem; }
+.ops-billing p { margin: 5px 0 0; color: var(--ops-muted); font-size: .84rem; line-height: 1.45; overflow-wrap: anywhere; }
+.ops-billing-note { white-space: pre-wrap; }
 .ops-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .ops-columns > :only-child { grid-column: 1 / -1; }
 .ops-related { margin: 0; padding: 0 24px 10px; list-style: none; }
@@ -220,6 +239,18 @@
 .ops-dialog-fields :is(input, select, textarea) { width: 100%; font-weight: 500; }
 .ops-dialog textarea { resize: vertical; }
 .ops-dialog .ops-wide { grid-column: 1 / -1; }
+.ops-agreement-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 0;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--ops-line);
+  border-radius: 8px;
+}
+.ops-agreement-fields legend { padding: 0 5px; font-size: .875rem; font-weight: 750; }
+.ops-agreement-fields p { grid-column: 1 / -1; margin: 0; color: var(--ops-muted); font-size: .8rem; }
 .ops-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--ops-line); padding: 14px 24px; }
 .ops-error { margin: 0 24px 15px; padding: 10px; border-radius: 7px; color: #952f26; background: #ffece8; font-size: .875rem; }
 .ops-read-only [data-write] { display: none !important; }
@@ -231,9 +262,10 @@
 @media (max-width: 560px) {
   .ops-view { gap: 15px; }
   .ops-heading { align-items: flex-start; flex-direction: column; }
-  .ops-heading, .ops-toolbar, .ops-related, .ops-history, .ops-details { padding-inline: 16px; }
+  .ops-heading-actions { justify-content: flex-start; }
+  .ops-heading, .ops-panel-actions, .ops-toolbar, .ops-related, .ops-history, .ops-details { padding-inline: 16px; }
   .ops-toolbar > select { width: 100%; }
-  .ops-panel > .button { margin-inline: 16px; }
+  .ops-panel > .button, .ops-billing { margin-inline: 16px; }
   .ops-table :is(th, td):first-child { padding-inline-start: 16px; }
   .ops-table :is(th, td):last-child { padding-inline-end: 16px; }
   .ops-current { padding-inline: 16px; }
@@ -242,6 +274,6 @@
   .ops-related li > div { grid-column: 1 / -1; }
   .ops-related li > .button { justify-self: end; }
   .ops-dialog-head, .ops-dialog-fields, .ops-dialog-actions { padding-inline: 16px; }
-  .ops-dialog-fields { grid-template-columns: 1fr; }
+  .ops-dialog-fields, .ops-agreement-fields { grid-template-columns: 1fr; }
   .ops-error { margin-inline: 16px; }
 }

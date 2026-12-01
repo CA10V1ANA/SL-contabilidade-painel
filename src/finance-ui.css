@@ -41,6 +41,7 @@
 .fin-table-scroll { max-height: 65vh; overflow: auto; }
 .fin-table-scroll:focus-visible { outline-offset: -3px; }
 .fin-table { width: 100%; min-width: 710px; border-collapse: separate; border-spacing: 0; text-align: left; font-size: .875rem; }
+.fin-view--receipts .fin-table { min-width: 480px; }
 .fin-table th { position: sticky; z-index: 1; top: 0; background: #f8faff; color: var(--fin-muted); text-transform: none; font-size: .76rem; font-weight: 650; white-space: nowrap; }
 .fin-table th, .fin-table td { padding: 13px 12px; border-bottom: 1px solid var(--fin-line); }
 .fin-table :is(th, td):first-child { padding-inline-start: 24px; }
@@ -84,6 +85,7 @@
 .fin-form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .fin-form-grid small { display: inline; color: var(--fin-muted); font-weight: 400; }
 .fin-form-grid .fin-wide { grid-column: 1 / -1; }
+.fin-billing-note { margin: 0; color: var(--fin-muted); font-size: .8125rem; line-height: 1.5; }
 .fin-dialog-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
 .fin-dialog :is(form, label, section, p)[hidden], .fin-page [hidden] { display: none; }
 .fin-review-list { display: grid; margin: 10px 0 15px; gap: 1px; border: 1px solid var(--fin-line); border-radius: 8px; background: var(--fin-line); overflow: hidden; }
@@ -105,6 +107,7 @@
 @media (max-width: 700px) {
   .fin-page { gap: 16px; }
   .fin-page-heading { flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+  .fin-view--receipts .fin-section-header { flex-wrap: wrap; justify-content: flex-start; }
   .fin-page-heading p { font-size: .875rem; }
   .fin-page .fin-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .fin-search { grid-column: 1 / -1; }

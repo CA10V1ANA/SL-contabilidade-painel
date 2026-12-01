@@ -65,6 +65,7 @@ type ModuleContext = {
   filters: Filters;
   reference: string;
   actor: string;
+  isPreview: boolean;
   canEdit: boolean;
   canEditFinance: boolean;
   canAccessFinance: boolean;
@@ -236,11 +237,12 @@ function Dashboard(session: DashboardSession) {
   const canAccessFinance = profile !== 'operations';
   const canEditFinance = profile === 'admin' || profile === 'finance';
   const canEditOperations = profile === 'admin' || profile === 'operations';
+  const isPreview = Boolean(preview);
   const context: ModuleContext = useMemo(() => ({
-    state, filters, actor: user.name, reference: localDate(),
+    state, filters, actor: user.name, reference: localDate(), isPreview,
     canEdit: page === 'financeiro' ? canEditFinance : canEditOperations,
     canEditFinance, canAccessFinance, updateState, navigate,
-  }), [state, filters, user.name, page, canEditFinance, canEditOperations, canAccessFinance, updateState, navigate]);
+  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, updateState, navigate]);
   const openAccount = () => accountDialog.current?.showModal();
   const initials = user.name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
 

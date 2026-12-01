@@ -25,7 +25,8 @@ type TitleReference = { titleId: string };
 
 export function removePreviewRecord(state: DemoState, group: PreviewGroup, id: string): DemoState {
   const { operations, finance } = state;
-  const clients = group === 'clients' ? operations.clients.filter((client) => client.id !== id) : operations.clients;
+  const clients = group === 'clients' ? operations.clients.filter((client) => client.id !== id).map((client) =>
+    client.billingCompanyId === id ? { ...client, billingCompanyId: '', billingNote: '' } : client) : operations.clients;
   const processes = operations.processes.filter((process) =>
     (group !== 'processes' || process.id !== id) && (group !== 'clients' || process.clientId !== id));
   const tasks = operations.tasks.filter((task) =>
