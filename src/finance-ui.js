@@ -1,0 +1,550 @@
+import {
+  categories, createTitle, getTitle, listAudit, listMovements, listTitles, localDate,
+  money, reconcileSettlement, recordSettlement, reverseSettlement, shortDate,
+} from './finance.js';
+import { icon } from './icons.js';
+import { escapeHtml as e } from './shared.js';
+
+const tabs = [
+  ['receivable', 'Cobranças de clientes'],
+  ['payable', 'Contas a pagar'],
+  ['activity', 'Movimentações'],
+  ['audit', 'Auditoria'],
+];
+
+const positions = {
+  balance: ['activity', 'Posição do caixa', 'Saldos iniciais e movimentações que compõem o saldo registrado.'],
+  received: ['activity', 'Entradas recebidas', 'Recebimentos e estornos pelo dia em que ocorreram.'],
+  paid: ['activity', 'Saídas pagas', 'Pagamentos e estornos pelo dia em que ocorreram.'],
+  receivable: ['receivable', 'Valores a receber', 'Saldo em aberto das cobranças no recorte selecionado.'],
+  payable: ['payable', 'Valores a pagar', 'Saldo em aberto dos compromissos da SL no recorte selecionado.'],
+  overdue: ['all', 'Títulos vencidos', 'Cobranças e despesas que ainda têm saldo após o vencimento.'],
+  overdueReceivable: ['receivable', 'Cobranças vencidas', 'Cobranças com saldo em aberto após o vencimento.'],
+  overduePayable: ['payable', 'Despesas vencidas', 'Despesas com saldo em aberto após o vencimento.'],
+  projected: ['all', 'Projeção do caixa', 'Títulos em aberto com previsão no horizonte selecionado.'],
+  projectionIn: ['receivable', 'Entradas previstas', 'Cobranças com previsão de recebimento no horizonte selecionado.'],
+  projectionOut: ['payable', 'Saídas previstas', 'Despesas com previsão de pagamento no horizonte selecionado.'],
+};
+
+const agingLabels = {
+  upcoming: 'A vencer',
+  'up-to-15': 'Até 15 dias de atraso',
+  '16-to-30': 'De 16 a 30 dias de atraso',
+  'over-30': 'Mais de 30 dias de atraso',
+};
+
+const actionLabels = {
+  'title-created': 'Lançamento criado',
+  'settlement-created': 'Baixa registrada',
+  'settlement-reversed': 'Estorno registrado',
+  'settlement-reconciled': 'Baixa conferida',
+};
+
+const promptedRoutes = new WeakSet();
+const retainedScopes = new WeakMap();
+let announcement = '';
+
+function option(value, label, selected = '') {
+  return `<option value="${e(value)}"${value === selected ? ' selected' : ''}>${e(label)}</option>`;
+}
+
+function badge(label, theme) {
+  return `<span class="fin-badge fin-badge--${theme}">${e(label)}</span>`;
+}
+
+function titleStatus(title) {
+  if (title.remaining === 0) return badge(title.direction === 'receber' ? 'Recebido' : 'Pago', 'green');
+  const badges = [];
+  if (title.overdue) badges.push(badge('Vencido', 'red'));
+  if (title.partial) badges.push(badge('Parcial', 'blue'));
+  return badges.join('') || badge('Em aberto', 'gold');
+}
+
+function cellAmount(cents, strong = false) {
+  return `<td class="fin-num${strong ? ' fin-num--strong' : ''}">${money(cents)}</td>`;
+}
+
+function empty(text) {
+  return `<div class="fin-empty">${icon('search', 24)}<strong>Nenhum registro encontrado</strong><p>${e(text)}</p></div>`;
+}
+
+function table(headers, rows) {
+  return `<div class="fin-table-scroll" tabindex="0" role="region" aria-label="Lista de registros financeiros"><table class="fin-table"><thead><tr>${headers.map(([label, numeric]) => `<th scope="col"${numeric ? ' class="fin-num"' : ''}>${label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function accountOptions(finance, selected = '') {
+  return finance.accounts.map(account => option(account.id, account.name, selected)).join('');
+}
+
+function amountInCents(raw) {
+  const amount = String(raw).trim();
+  const grouped = /^\d{1,3}(\.\d{3})+(,\d{1,2})?$/;
+  const decimal = /^\d+([,.]\d{1,2})?$/;
+  if (!grouped.test(amount) && !decimal.test(amount)) throw new Error('Informe um valor válido, como 150,00.');
+  const normalized = grouped.test(amount) ? amount.replaceAll('.', '').replace(',', '.') : amount.replace(',', '.');
+  const [whole, fraction = ''] = normalized.split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  if (!Number.isSafeInteger(cents) || cents <= 0) throw new Error('Informe um valor maior que zero.');
+  return cents;
+}
+
+function inputAmount(cents) {
+  return (cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function requestToken() {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function searchKey(value) {
+  return String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase();
+}
+
+function renderTitles(titles, canWrite, view, projected) {
+  if (!titles.length) return empty('Ajuste os filtros ou crie um lançamento para esta lista.');
+  const rows = titles.map(title => {
+    const payment = title.direction === 'receber' ? 'Registrar recebimento' : 'Registrar pagamento';
+    return `<tr>
+      <td><button type="button" class="fin-row-link" data-title="${e(title.id)}">${e(title.party)}</button><small>${e(title.description)}</small></td>
+      <td>${e(title.category)}${view === 'all' ? `<small>${title.direction === 'receber' ? 'A receber' : 'A pagar'}</small>` : ''}</td>
+      <td>${e(shortDate(title.dueDate))}${title.overdue ? '<small class="fin-overdue-text">Em atraso</small>' : ''}${projected ? `<small>Previsão em ${e(shortDate(title.expectedDate || title.dueDate))}</small>` : ''}</td>
+      ${cellAmount(title.amount)}${cellAmount(title.settled)}${cellAmount(title.remaining, true)}
+      <td><div class="fin-badges">${titleStatus(title)}</div></td>
+      <td class="fin-row-action">${title.remaining > 0 && canWrite ? `<button type="button" class="button button-secondary fin-small-button" data-pay="${e(title.id)}">${payment}</button>` : `<button type="button" class="button button-secondary fin-small-button" data-title="${e(title.id)}">Ver detalhes</button>`}</td>
+    </tr>`;
+  }).join('');
+  const headings = view === 'receivable' ? ['Cliente / descrição', 'Cobrado', 'Recebido'] : view === 'payable' ? ['Fornecedor / descrição', 'Valor', 'Pago'] : ['Cliente ou fornecedor', 'Valor', 'Liquidado'];
+  return table([[headings[0]], ['Categoria'], ['Vencimento'], [headings[1], true], [headings[2], true], ['Em aberto', true], ['Situação'], ['Ação']], rows);
+}
+
+function movementLabel(entry) {
+  if (entry.kind === 'reversal') return 'Estorno';
+  return entry.direction === 'receber' ? 'Recebimento' : 'Pagamento';
+}
+
+function signedAmount(entry) {
+  const positive = (entry.direction === 'receber') === (entry.kind !== 'reversal');
+  return Math.abs(entry.amount) * (positive ? 1 : -1);
+}
+
+function renderMovements(finance, entries) {
+  if (!entries.length) return empty('Nenhuma baixa ou estorno para os filtros selecionados.');
+  return table([['Data efetiva'], ['Lançamento'], ['Tipo'], ['Conta'], ['Conferência'], ['Impacto no caixa', true]], entries.map(entry => {
+    const account = finance.accounts.find(item => item.id === entry.accountId);
+    const status = entry.kind === 'reversal' ? badge('Estorno', 'gold') : entry.reversed ? badge('Estornado', 'red') : entry.reconciledDate ? badge('Conferido', 'green') : badge('A conferir', 'blue');
+    return `<tr><td>${e(shortDate(entry.date))}</td><td><button class="fin-row-link" type="button" data-title="${e(entry.titleId)}">${e(entry.party)}</button><small>${e(entry.description)}</small></td><td>${movementLabel(entry)}</td><td>${e(account?.name ?? 'Conta indisponível')}</td><td>${status}</td>${cellAmount(signedAmount(entry), true)}</tr>`;
+  }).join(''));
+}
+
+function renderAudit(entries) {
+  if (!entries.length) return empty('Nenhuma ação corresponde à busca.');
+  return table([['Data'], ['Ação'], ['Lançamento'], ['Responsável'], ['Motivo']], entries.map(entry => `
+    <tr><td>${e(shortDate(entry.date))}</td><td>${e(actionLabels[entry.action] ?? entry.action)}</td><td><button class="fin-row-link" type="button" data-title="${e(entry.titleId)}">${e(entry.description)}</button></td><td>${e(entry.author)}</td><td>${e(entry.reason || '—')}</td></tr>`).join(''));
+}
+
+export function mountFinance(root, ctx) {
+  const { finance, operations } = ctx.state;
+  const clients = operations?.clients ?? [];
+  const processes = operations?.processes ?? [];
+  const sourceFilters = ctx.filters ?? {};
+  const retained = retainedScopes.get(sourceFilters);
+  let scope = { ...(retained?.scope ?? sourceFilters) };
+  const reference = scope.reference || ctx.reference || localDate();
+  const historical = reference < localDate();
+  const canWrite = !historical && ctx.canEdit !== false;
+  const initialPosition = positions[scope.metric];
+  let view = retained?.view || scope.view || initialPosition?.[0] || 'receivable';
+  if (![...tabs.map(([key]) => key), 'all'].includes(view)) view = 'receivable';
+
+  const notice = announcement;
+  announcement = '';
+  root.innerHTML = `<section class="fin-page">
+    <header class="fin-page-heading">
+      <div><h1>Financeiro</h1><p>Acompanhe cobranças, despesas e baixas da SL Contabilidade.</p></div>
+      ${canWrite ? `<button type="button" class="button button-primary" data-new-title>${icon('plus', 18)} Novo lançamento</button>` : ''}
+    </header>
+    <div class="fin-notice" role="status" tabindex="-1"${notice ? '' : ' hidden'}>${e(notice)}</div>
+    <section class="panel fin-panel" aria-label="Lançamentos financeiros">
+      <nav class="fin-tabs" aria-label="Visões financeiras"></nav>
+      <div class="fin-view"></div>
+    </section>
+  </section>`;
+
+  const nav = root.querySelector('.fin-tabs');
+  const content = root.querySelector('.fin-view');
+
+  function render() {
+    const position = positions[scope.metric];
+    const agingLabel = agingLabels[scope.agingKey];
+    const currentTitle = agingLabel || position?.[1] || tabs.find(([key]) => key === view)?.[1] || 'Títulos financeiros';
+    const currentNote = agingLabel ? `Cobranças em aberto na posição de ${shortDate(reference)}.` : position?.[2] ?? `Posição em ${shortDate(reference)}.`;
+    const direction = view === 'receivable' ? 'receber' : view === 'payable' ? 'pagar' : '';
+    const isTitleList = view === 'receivable' || view === 'payable' || view === 'all';
+    const showDates = !scope.metric || scope.metric === 'received' || scope.metric === 'paid';
+    const showProjection = ['projected', 'projectionIn', 'projectionOut'].includes(scope.metric);
+    const categoryOptions = direction ? categories[direction] : [...new Set(Object.values(categories).flat())];
+    const scopedClient = clients.find(client => client.id === scope.clientId);
+    const scopedProcess = processes.find(process => process.id === scope.serviceId);
+
+    nav.innerHTML = tabs.map(([key, label]) => `<button type="button" class="fin-tab" data-tab="${key}" aria-pressed="${view === key}">${label}</button>`).join('');
+    content.innerHTML = `<header class="fin-section-header">
+        <div><h2>${e(currentTitle)}</h2><p>${e(currentNote)}</p></div>
+        ${scope.metric || scope.agingKey || scope.clientId || scope.serviceId ? '<button type="button" class="button button-secondary fin-small-button" data-clear-scope>Limpar recorte</button>' : ''}
+      </header>
+      ${scopedClient || scopedProcess ? `<div class="fin-active-scope">${e(scopedClient?.name ?? '')}${scopedClient && scopedProcess ? ' · ' : ''}${e(scopedProcess?.title ?? '')}</div>` : ''}
+      ${view === 'activity' && scope.category ? `<div class="fin-active-scope">${e(scope.category)}</div>` : ''}
+      ${historical ? `<p class="fin-reference">Consulta histórica em ${e(shortDate(reference))}. As baixas ficam disponíveis na posição de hoje.</p>` : ''}
+      <form class="fin-filters" aria-label="Filtros de lançamentos">
+        <label class="fin-search"><span>Busca</span><span class="fin-input-icon">${icon('search', 17)}<input type="search" name="query" placeholder="Cliente, empresa ou descrição" value="${e(scope.query ?? '')}"></span></label>
+        ${isTitleList ? `<label><span>${direction === 'receber' ? 'Serviço' : 'Categoria'}</span><select name="category">${option('', 'Todas')}${categoryOptions.map(item => option(item, item, scope.category)).join('')}</select></label><label><span>Situação</span><select name="status">${option('', 'Todas')}${[['em-aberto','Em aberto'],['parcial','Parcial'],['vencido','Vencido'],['liquidado','Liquidado']].map(([value,label]) => option(value,label,scope.status)).join('')}</select></label>` : ''}
+        ${view !== 'audit' ? `<label><span>Conta</span><select name="accountId">${option('', 'Todas as contas')}${accountOptions(finance, scope.accountId)}</select></label>` : ''}
+        ${showDates ? `<label><span>${isTitleList ? 'Vencimento de' : 'Data inicial'}</span><input type="date" name="start" value="${e(scope.start ?? '')}" aria-label="${isTitleList ? 'Vencimento a partir de' : 'Data inicial'}"></label>
+        <label><span>${isTitleList ? 'Vencimento até' : 'Data final'}</span><input type="date" name="end" value="${e(scope.end ?? '')}"></label>` : ''}
+      </form>
+      <div class="fin-result"></div>`;
+
+    const form = content.querySelector('form');
+    const result = content.querySelector('.fin-result');
+
+    function updateResults() {
+      const fields = Object.fromEntries(new FormData(form));
+      Object.assign(scope, fields);
+      const filters = { ...scope, direction, reference };
+      if (showDates && scope.start && scope.end && scope.start > scope.end) {
+        result.innerHTML = '<p class="fin-reference" role="alert">A data inicial precisa ser anterior ou igual à data final.</p>';
+        return;
+      }
+
+      let count;
+      let summary = '';
+      let records;
+      if (isTitleList) {
+        const query = searchKey(filters.query);
+        const titles = listTitles(finance, { ...filters, query: '' }).filter(title => {
+          if (!query) return true;
+          const client = clients.find(item => item.id === title.clientId);
+          return searchKey([title.id, title.party, title.description, title.category, client?.name, client?.legalName].join(' ')).includes(query);
+        }).sort((first, second) => {
+          const firstClosed = first.remaining === 0;
+          const secondClosed = second.remaining === 0;
+          if (firstClosed !== secondClosed) return Number(firstClosed) - Number(secondClosed);
+          return firstClosed ? second.dueDate.localeCompare(first.dueDate) : first.dueDate.localeCompare(second.dueDate);
+        });
+        count = titles.length;
+        const open = titles.reduce((total, title) => total + title.remaining, 0);
+        if (scope.metric === 'projected') {
+          const incoming = titles.reduce((total, title) => total + (title.direction === 'receber' ? title.remaining : 0), 0);
+          summary = `<span>Entradas <strong>${money(incoming)}</strong> · Saídas <strong>${money(open - incoming)}</strong></span>`;
+        } else {
+          summary = `<span>${showProjection ? 'Previsto' : 'Em aberto'} <strong>${money(open)}</strong></span>`;
+        }
+        records = renderTitles(titles, canWrite, view, showProjection);
+      } else if (view === 'activity') {
+        filters.direction = scope.metric === 'received' ? 'receber' : scope.metric === 'paid' ? 'pagar' : '';
+        if (scope.metric === 'balance') {
+          delete filters.start;
+          delete filters.end;
+        }
+        const movements = listMovements(finance, filters).filter(movement => !scope.category || movement.title.category === scope.category);
+        count = movements.length;
+        const total = movements.reduce((amount, item) => amount + signedAmount(item), 0);
+        summary = `<span>${scope.metric === 'received' ? 'Recebimentos líquidos' : scope.metric === 'paid' ? 'Pagamentos líquidos' : 'Movimentação líquida'} <strong>${money(scope.metric === 'paid' ? -total : total)}</strong></span>`;
+        records = renderMovements(finance, movements);
+        if (scope.metric === 'balance') {
+          const accounts = finance.accounts.filter(account => (!scope.accountId || scope.accountId === 'all' || account.id === scope.accountId) && account.openingDate <= reference);
+          const opening = accounts.length && accounts.every(account => account.openingBalance != null) ? accounts.reduce((sum, account) => sum + account.openingBalance, 0) : null;
+          summary = `<span>Saldo registrado <strong>${opening == null ? 'Desconhecido' : money(opening + total)}</strong></span>`;
+          if (accounts.length) records = `<div class="fin-opening">${accounts.map(account => `<span>${e(account.name)} · saldo inicial em ${e(shortDate(account.openingDate))} <strong>${account.openingBalance == null ? 'Desconhecido' : money(account.openingBalance)}</strong></span>`).join('')}</div>${records}`;
+        }
+      } else {
+        const events = listAudit(finance, filters);
+        count = events.length;
+        records = renderAudit(events);
+      }
+      result.innerHTML = `<div class="fin-results-meta" role="status"><span>${count} ${count === 1 ? 'registro' : 'registros'}</span>${summary}</div>${records}`;
+    }
+
+    form.addEventListener('submit', event => event.preventDefault());
+    form.addEventListener('input', updateResults);
+    content.querySelector('[data-clear-scope]')?.addEventListener('click', () => {
+      scope = {};
+      if (view === 'all') view = 'receivable';
+      render();
+      content.querySelector('input')?.focus();
+    });
+    updateResults();
+  }
+
+  async function commit(message, write) {
+    if (!canWrite) throw new Error('Seu perfil tem acesso de consulta ao financeiro.');
+    try {
+      await ctx.updateState(current => {
+        const next = structuredClone(current.finance);
+        write(next);
+        retainedScopes.set(sourceFilters, { scope: { ...scope }, view });
+        announcement = message;
+        return { ...current, finance: next };
+      });
+    } catch (error) {
+      if (announcement === message) announcement = '';
+      throw error;
+    }
+  }
+
+  function openDialog(title) {
+    const previous = document.activeElement;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'fin-dialog';
+    dialog.setAttribute('aria-labelledby', 'finance-dialog-title');
+    dialog.innerHTML = `<header class="fin-dialog-header"><h2 id="finance-dialog-title">${e(title)}</h2><button type="button" class="fin-close" aria-label="Fechar">${icon('x', 21)}</button></header><div class="fin-dialog-body"></div>`;
+    dialog.querySelector('.fin-close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('cancel', event => {
+      if (dialog.hasAttribute('aria-busy')) event.preventDefault();
+    });
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      if (previous?.isConnected) previous.focus();
+    });
+    root.append(dialog);
+    return { dialog, body: dialog.querySelector('.fin-dialog-body') };
+  }
+
+  function reviewForm(body, { confirmLabel, fields, review, submit }) {
+    body.innerHTML = `<form>${fields}<p class="fin-error" role="alert" hidden></p><div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-cancel>Cancelar</button><button type="submit" class="button button-primary">Revisar</button></div></form><section class="fin-review" hidden></section>`;
+    const form = body.querySelector('form');
+    const reviewPane = body.querySelector('.fin-review');
+    form.querySelector('[data-cancel]').addEventListener('click', () => body.closest('dialog').close());
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const formError = form.querySelector('.fin-error');
+      formError.hidden = true;
+      try {
+        const { values, summary } = review(Object.fromEntries(new FormData(form)));
+        reviewPane.innerHTML = `<h3 tabindex="-1">Confira os dados</h3><dl class="fin-review-list">${summary.map(([label,value]) => `<div><dt>${e(label)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl><p class="fin-error" role="alert" hidden></p><div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-back>Voltar</button><button type="button" class="button button-primary" data-confirm>${e(confirmLabel)}</button></div>`;
+        reviewPane.hidden = false;
+        form.hidden = true;
+        reviewPane.querySelector('h3').focus();
+        const back = reviewPane.querySelector('[data-back]');
+        back.addEventListener('click', () => {
+          reviewPane.hidden = true;
+          form.hidden = false;
+          form.querySelector('input, select, textarea')?.focus();
+        });
+        const confirm = reviewPane.querySelector('[data-confirm]');
+        confirm.addEventListener('click', async () => {
+          const dialog = body.closest('dialog');
+          const close = dialog.querySelector('.fin-close');
+          const feedback = reviewPane.querySelector('.fin-error');
+          feedback.hidden = true;
+          dialog.setAttribute('aria-busy', 'true');
+          confirm.style.minInlineSize = `${Math.ceil(confirm.getBoundingClientRect().width)}px`;
+          confirm.disabled = back.disabled = close.disabled = true;
+          confirm.textContent = 'Salvando…';
+          try {
+            await submit(values);
+            dialog.close();
+          } catch (error) {
+            feedback.textContent = error.message;
+            feedback.hidden = false;
+          } finally {
+            dialog.removeAttribute('aria-busy');
+            confirm.disabled = back.disabled = close.disabled = false;
+            confirm.textContent = confirmLabel;
+            confirm.style.removeProperty('min-inline-size');
+          }
+        });
+      } catch (error) {
+        formError.textContent = error.message;
+        formError.hidden = false;
+      }
+    });
+    return form;
+  }
+
+  function openPayment(title) {
+    if (!canWrite || title.remaining <= 0) return;
+    const receiving = title.direction === 'receber';
+    const label = receiving ? 'Registrar recebimento' : 'Registrar pagamento';
+    const today = localDate();
+    const requestId = requestToken();
+    const { dialog, body } = openDialog(label);
+    reviewForm(body, {
+      confirmLabel: receiving ? 'Confirmar recebimento' : 'Confirmar pagamento',
+      fields: `<div class="fin-dialog-summary"><strong>${e(title.party)}</strong><span>${e(title.description)} · ${money(title.remaining)} em aberto</span></div><div class="fin-form-grid"><label>Valor da baixa (R$)<input name="amount" inputmode="decimal" value="${e(inputAmount(title.remaining))}" required autofocus></label><label>Data efetiva<input type="date" name="date" value="${today}" max="${today}" required></label><label class="fin-wide">Conta<select name="accountId" required>${option('', 'Selecione uma conta')}${accountOptions(finance, title.accountId)}</select></label></div>`,
+      review(fields) {
+        const amount = amountInCents(fields.amount);
+        if (amount > title.remaining) throw new Error(`O valor máximo disponível é ${money(title.remaining)}.`);
+        return {
+          values: { ...fields, amount, author: ctx.actor, requestId },
+          summary: [['Lançamento', title.description], ['Cliente ou fornecedor', title.party], ['Valor da baixa', money(amount)], ['Saldo após a baixa', money(title.remaining - amount)], ['Data efetiva', shortDate(fields.date)], ['Conta', finance.accounts.find(item => item.id === fields.accountId)?.name ?? '']],
+        };
+      },
+      submit: values => commit(receiving ? 'Recebimento registrado com sucesso.' : 'Pagamento registrado com sucesso.', next => recordSettlement(next, title.id, values)),
+    });
+    dialog.showModal();
+  }
+
+  function openNewTitle() {
+    if (!canWrite) return;
+    const today = localDate();
+    const initialDirection = view === 'payable' ? 'pagar' : 'receber';
+    const requestId = requestToken();
+    const { dialog, body } = openDialog('Novo lançamento');
+    const form = reviewForm(body, {
+      confirmLabel: 'Criar lançamento',
+      fields: `<div class="fin-form-grid">
+        <label>Tipo<select name="direction">${option('receber', 'Conta a receber', initialDirection)}${option('pagar', 'Conta a pagar', initialDirection)}</select></label>
+        <label><span data-category-label>Serviço</span><select name="category" required></select></label>
+        <label class="fin-wide">Descrição<input name="description" maxlength="120" placeholder="Ex.: Honorários contábeis do mês" required autofocus></label>
+        <label class="fin-wide" data-client-field>Cliente cadastrado<select name="clientId">${option('', 'Selecionar cliente (opcional)')}${clients.filter(client => client.status !== 'archived').map(client => option(client.id, client.name, scope.clientId)).join('')}</select></label>
+        <label class="fin-wide"><span data-party-label>Cliente ou empresa</span><input name="party" maxlength="100" required></label>
+        <label class="fin-wide" data-process-field hidden>Atendimento vinculado<select name="serviceId"></select></label>
+        <label>Valor (R$)<input name="amount" inputmode="decimal" placeholder="0,00" required></label>
+        <label>Conta prevista<select name="accountId" required>${option('', 'Selecione uma conta')}${accountOptions(finance, scope.accountId)}</select></label>
+        <label>Vencimento<input type="date" name="dueDate" value="${today}" required></label>
+        <label>Competência <small>(opcional)</small><input type="month" name="competence"></label>
+        <label class="fin-wide">Previsão de baixa <small>(opcional)</small><input type="date" name="expectedDate"></label>
+      </div>`,
+      review(fields) {
+        const { direction, clientId, serviceId } = fields;
+        const description = fields.description.trim();
+        const party = fields.party.trim();
+        if (!description || !party) throw new Error('Preencha a descrição e o cliente ou fornecedor.');
+        const amount = amountInCents(fields.amount);
+        return {
+          values: { ...fields, description, party, amount, issuedDate: today, author: ctx.actor, requestId, clientId: direction === 'receber' ? clientId : '', serviceId: direction === 'receber' ? serviceId : '' },
+          summary: [['Tipo', direction === 'receber' ? 'Conta a receber' : 'Conta a pagar'], ['Descrição', description], ['Cliente ou fornecedor', party], ['Categoria', fields.category], ['Valor', money(amount)], ['Vencimento', shortDate(fields.dueDate)], ['Conta prevista', finance.accounts.find(item => item.id === fields.accountId)?.name ?? ''], ...(fields.competence ? [['Competência', fields.competence]] : []), ...(fields.expectedDate ? [['Previsão de baixa', shortDate(fields.expectedDate)]] : []), ...(serviceId ? [['Atendimento', processes.find(item => item.id === serviceId)?.title ?? '']] : [])],
+        };
+      },
+      submit: values => commit('Lançamento criado com sucesso.', next => createTitle(next, values)),
+    });
+
+    function updateProcessList(selected) {
+      const client = clients.find(item => item.id === form.elements.clientId.value);
+      const linked = client ? processes.filter(item => item.clientId === client.id) : [];
+      if (client) form.elements.party.value = client.name;
+      form.querySelector('[data-process-field]').hidden = !linked.length || form.elements.direction.value !== 'receber';
+      form.elements.serviceId.innerHTML = option('', 'Nenhum') + linked.map(item => option(item.id, item.title, selected)).join('');
+    }
+
+    function updateDirection() {
+      const direction = form.elements.direction.value;
+      form.elements.category.innerHTML = option('', 'Selecione uma opção') + categories[direction].map(label => option(label, label)).join('');
+      form.querySelector('[data-category-label]').textContent = direction === 'receber' ? 'Serviço' : 'Categoria';
+      form.querySelector('[data-party-label]').textContent = direction === 'receber' ? 'Cliente ou empresa' : 'Fornecedor';
+      form.querySelector('[data-client-field]').hidden = direction !== 'receber';
+      if (direction !== 'receber') {
+        form.elements.clientId.value = '';
+        form.elements.party.value = '';
+      }
+      updateProcessList(scope.serviceId);
+    }
+
+    form.elements.direction.addEventListener('change', updateDirection);
+    form.elements.clientId.addEventListener('change', () => updateProcessList(''));
+    updateDirection();
+    dialog.showModal();
+  }
+
+  function reverse(title, movement) {
+    const today = localDate();
+    const requestId = requestToken();
+    const { dialog, body } = openDialog('Estornar baixa');
+    reviewForm(body, {
+      confirmLabel: 'Confirmar estorno',
+      fields: `<div class="fin-dialog-summary"><strong>${e(title.description)}</strong><span>Baixa de ${money(Math.abs(movement.amount))} em ${e(shortDate(movement.date))} · ${e(movement.id)}</span></div><div class="fin-form-grid"><label>Data do estorno<input type="date" name="date" value="${today}" min="${e(movement.date)}" max="${today}" required></label><label class="fin-wide">Motivo do estorno<textarea name="reason" placeholder="Descreva o que precisa ser corrigido" rows="3" maxlength="250" required autofocus></textarea></label></div>`,
+      review(fields) {
+        const reason = fields.reason.trim();
+        if (!reason) throw new Error('Informe o motivo do estorno.');
+        return {
+          values: { ...fields, reason, author: ctx.actor, requestId },
+          summary: [['Referência da baixa', movement.id], ['Valor do estorno', money(Math.abs(movement.amount))], ['Data do estorno', shortDate(fields.date)], ['Motivo', reason]],
+        };
+      },
+      submit: values => commit('Estorno registrado no histórico.', next => reverseSettlement(next, movement.id, values)),
+    });
+    dialog.showModal();
+  }
+
+  function openDetails(id) {
+    const title = getTitle(finance, id, reference);
+    if (!title) return;
+    const { dialog, body } = openDialog('Detalhes do lançamento');
+    const permission = canWrite;
+    const accounts = Object.fromEntries(finance.accounts.map(account => [account.id, account.name]));
+    const reversed = new Set(title.movements.filter(entry => entry.kind === 'reversal').map(entry => entry.originalId));
+    body.innerHTML = `<div class="fin-dialog-summary"><strong>${e(title.party)}</strong><span>${e(title.description)}</span><div class="fin-badges">${titleStatus(title)}</div></div>
+      <dl class="fin-review-list fin-detail-grid">
+        <div><dt>Valor do título</dt><dd>${money(title.amount)}</dd></div><div><dt>Liquidado</dt><dd>${money(title.settled)}</dd></div><div><dt>Em aberto</dt><dd>${money(title.remaining)}</dd></div>
+        <div><dt>Vencimento</dt><dd>${e(shortDate(title.dueDate))}</dd></div><div><dt>Categoria</dt><dd>${e(title.category)}</dd></div><div><dt>Origem</dt><dd>${e(title.origin || 'Manual')}</dd></div>
+        ${title.competence ? `<div><dt>Competência</dt><dd>${e(title.competence)}</dd></div>` : ''}
+        ${title.expectedDate ? `<div><dt>Previsão de baixa</dt><dd>${e(shortDate(title.expectedDate))}</dd></div>` : ''}
+      </dl>
+      <h3>Histórico de baixas</h3>
+      ${title.movements.length ? `<ul class="fin-history">${title.movements.map(entry => {
+        const isReversal = entry.kind === 'reversal';
+        const canReverse = permission && !isReversal && !reversed.has(entry.id) && !entry.reversed;
+        return `<li><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
+      }).join('')}</ul>` : '<p class="fin-muted">Nenhuma baixa registrada.</p>'}
+      <p class="fin-error" role="alert" hidden></p>
+      <div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-dismiss>Fechar</button>${permission && title.remaining > 0 ? `<button type="button" class="button button-primary" data-detail-pay>${title.direction === 'receber' ? 'Registrar recebimento' : 'Registrar pagamento'}</button>` : ''}</div>`;
+    body.querySelector('[data-dismiss]').addEventListener('click', () => dialog.close());
+    body.querySelector('[data-detail-pay]')?.addEventListener('click', () => {
+      dialog.close();
+      openPayment(title);
+    });
+    dialog.showModal();
+    body.addEventListener('click', async event => {
+      const button = event.target.closest('[data-reverse], [data-reconcile]');
+      if (!button) return;
+      const movement = title.movements.find(entry => entry.id === (button.dataset.reverse ?? button.dataset.reconcile));
+      if (!movement) return;
+      if (button.dataset.reverse) {
+        dialog.close();
+        reverse(title, movement);
+        return;
+      }
+      const controls = dialog.querySelectorAll('button');
+      const feedback = body.querySelector('.fin-error');
+      dialog.setAttribute('aria-busy', 'true');
+      controls.forEach(control => { control.disabled = true; });
+      try {
+        await commit('Baixa conferida no histórico.', next => reconcileSettlement(next, movement.id, { date: localDate(), author: ctx.actor, requestId: requestToken() }));
+        dialog.close();
+      } catch (error) {
+        feedback.textContent = error.message;
+        feedback.hidden = false;
+      } finally {
+        dialog.removeAttribute('aria-busy');
+        controls.forEach(control => { control.disabled = false; });
+      }
+    });
+  }
+
+  nav.addEventListener('click', event => {
+    const tab = event.target.closest('[data-tab]');
+    if (!tab || (tab.dataset.tab === view && !scope.metric)) return;
+    view = tab.dataset.tab;
+    scope = { reference, accountId: scope.accountId };
+    render();
+    nav.querySelector('[aria-pressed="true"]')?.focus();
+  });
+  content.addEventListener('click', event => {
+    const payment = event.target.closest('[data-pay]');
+    const title = event.target.closest('[data-title]');
+    if (payment) {
+      const record = getTitle(finance, payment.dataset.pay, reference);
+      if (record) openPayment(record);
+    } else if (title) {
+      openDetails(title.dataset.title);
+    }
+  });
+  root.querySelector('[data-new-title]')?.addEventListener('click', openNewTitle);
+  render();
+  if (notice) root.querySelector('.fin-notice')?.focus({ preventScroll: true });
+  if ((sourceFilters.create || sourceFilters.titleId) && !promptedRoutes.has(sourceFilters)) {
+    promptedRoutes.add(sourceFilters);
+    if (sourceFilters.create) openNewTitle();
+    else openDetails(sourceFilters.titleId);
+  }
+}

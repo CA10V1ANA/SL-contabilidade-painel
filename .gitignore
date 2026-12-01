@@ -1,0 +1,8 @@
+.ui-audit/
+.npm-cache/
+.venv/
+__pycache__/
+.env
+dist/
+dist-demo/
+node_modules/

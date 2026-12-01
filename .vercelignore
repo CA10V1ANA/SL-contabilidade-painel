@@ -1,0 +1,8 @@
+backend/
+docker-compose.yml
+requirements.txt
+.venv/
+.ui-audit/
+.npm-cache/
+dist/
+dist-demo/
