@@ -73,12 +73,26 @@ CREATE TABLE IF NOT EXISTS sl_demo_audit (
     payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object' AND payload ->> 'id' = id),
     title_id text GENERATED ALWAYS AS (payload ->> 'titleId') STORED NOT NULL REFERENCES sl_demo_title(id),
     movement_id text GENERATED ALWAYS AS (payload ->> 'movementId') STORED REFERENCES sl_demo_movement(id),
-    action text GENERATED ALWAYS AS (payload ->> 'action') STORED NOT NULL
-        CHECK (action IN ('title-created', 'settlement-created', 'settlement-reversed', 'settlement-reconciled')),
+    action text GENERATED ALWAYS AS (payload ->> 'action') STORED NOT NULL,
     request_id text GENERATED ALWAYS AS (payload ->> 'requestId') STORED UNIQUE,
-    CHECK ((action = 'title-created') = (movement_id IS NULL)),
     UNIQUE NULLS NOT DISTINCT (action, title_id, movement_id)
 );
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'sl_demo_audit'::regclass AND conname = 'sl_demo_audit_event_check'
+    ) THEN
+        ALTER TABLE sl_demo_audit
+            DROP CONSTRAINT IF EXISTS sl_demo_audit_action_check,
+            DROP CONSTRAINT IF EXISTS sl_demo_audit_check1,
+            ADD CONSTRAINT sl_demo_audit_event_check CHECK (
+                (action IN ('title-created', 'title-cancelled') AND movement_id IS NULL)
+                OR (action IN ('settlement-created', 'settlement-reversed', 'settlement-reconciled') AND movement_id IS NOT NULL)
+            );
+    END IF;
+END $$;
 
 -- A API FastAPI usa a conexão do proprietário das tabelas. A Data API não tem políticas de acesso.
 ALTER TABLE sl_demo_revision ENABLE ROW LEVEL SECURITY;

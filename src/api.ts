@@ -21,6 +21,14 @@ export class ApiError extends Error {
   }
 }
 
+export class WorkspaceConflict extends ApiError {
+  constructor(public readonly refreshed: boolean) {
+    super(409, refreshed
+      ? 'Outra sessão atualizou o painel. Seus dados digitados foram mantidos. Revise antes de salvar.'
+      : 'O painel mudou em outra sessão. Não foi possível atualizar os dados agora. Tente novamente em instantes.');
+  }
+}
+
 export async function api<T>(path: string, options: { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } | undefined = undefined): Promise<T> {
   let response: Response;
   try {

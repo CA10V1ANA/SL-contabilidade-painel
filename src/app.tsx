@@ -8,7 +8,7 @@ import { operationAudit, renderOperations } from './operations.js';
 import type { createOperations } from './operations.js';
 import { dateLabel } from './shared.js';
 import { Icon, Overview, Reports, initialQuery } from './dashboard';
-import { api, ApiError, roleLabels } from './api';
+import { api, ApiError, roleLabels, WorkspaceConflict } from './api';
 import type { SessionUser } from './api';
 import { Login, ChangePasswordScreen, ResetPasswordScreen, PreviewWelcome } from './Login';
 import { AccountDialog, UsersPanel } from './UsersPanel';
@@ -69,25 +69,28 @@ type ModuleContext = {
   canEdit: boolean;
   canEditFinance: boolean;
   canAccessFinance: boolean;
+  getState: () => DemoState;
   updateState: (edit: (state: DemoState) => DemoState) => Promise<void>;
   navigate: Navigate;
 };
 
 function WorkArea({ page, context }: { page: 'financeiro' | 'clientes' | 'servicos' | 'agenda'; context: ModuleContext }) {
   const container = useRef<HTMLDivElement>(null);
+  const dialogs = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = container.current;
     if (!element) return;
     element.replaceChildren();
-    if (page === 'financeiro') mountFinance(element, context);
+    if (page === 'financeiro') mountFinance(element, { ...context, dialogs: dialogs.current });
     else element.append(renderOperations(page, context));
     return () => element.replaceChildren();
   }, [page, context]);
-  return <div ref={container} />;
+  return <><div ref={container} /><div ref={dialogs} /></>;
 }
 
 const financeActions: Record<string, string> = {
   'title-created': 'Lançamento criado',
+  'title-cancelled': 'Lançamento cancelado',
   'settlement-created': 'Baixa registrada',
   'settlement-reversed': 'Baixa estornada',
   'settlement-reconciled': 'Baixa conferida',
@@ -220,11 +223,16 @@ function Dashboard(session: DashboardSession) {
       if (failure instanceof ApiError) {
         if (failure.status === 401) onExpired?.();
         if (failure.status === 409) {
+          let latest: Envelope;
           try {
-            connection.current = await api<Envelope>('/api/demo');
+            latest = await api<Envelope>('/api/demo');
           } catch (refreshError) {
             if (refreshError instanceof ApiError && refreshError.status === 401) onExpired?.();
+            throw new WorkspaceConflict(false);
           }
+          connection.current = latest;
+          setEnvelope(latest);
+          throw new WorkspaceConflict(true);
         }
       }
       throw failure;
@@ -235,6 +243,7 @@ function Dashboard(session: DashboardSession) {
 
   useEffect(() => { document.title = `${pages[page].label} · SL Contabilidade`; }, [page]);
   const state = useMemo(() => workspace(envelope), [envelope]);
+  const getState = useCallback(() => workspace(connection.current), []);
   const canAccessFinance = profile !== 'operations';
   const canEditFinance = profile === 'admin' || profile === 'finance';
   const canEditOperations = profile === 'admin' || profile === 'operations';
@@ -242,8 +251,8 @@ function Dashboard(session: DashboardSession) {
   const context: ModuleContext = useMemo(() => ({
     state, filters, actor: user.name, reference: localDate(), isPreview,
     canEdit: page === 'financeiro' ? canEditFinance : canEditOperations,
-    canEditFinance, canAccessFinance, updateState, navigate,
-  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, updateState, navigate]);
+    canEditFinance, canAccessFinance, getState, updateState, navigate,
+  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, getState, updateState, navigate]);
   const openAccount = () => accountDialog.current?.showModal();
   const initials = user.name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
 
@@ -284,7 +293,7 @@ function Dashboard(session: DashboardSession) {
         : <UsersPanel user={user} onExpired={session.onExpired} />}
     </Administration>;
   } else {
-    content = <WorkArea page={page} context={context} />;
+    content = <WorkArea key={routeUrl(page, filters)} page={page} context={context} />;
   }
 
   return <div className="app-layout">

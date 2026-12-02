@@ -71,15 +71,20 @@ function movementsByTitle(finance, reference) {
   return index;
 }
 
-function viewTitle(title, movements, reference) {
+function titleCancellations(finance, reference) {
+  return new Map(finance.audit.filter(entry => entry.action === 'title-cancelled' && entry.date <= reference)
+    .map(entry => [entry.titleId, entry]));
+}
+
+function viewTitle(title, movements, reference, cancellation) {
   const settled = movementSum(movements);
-  const remaining = title.amount - settled;
+  const remaining = cancellation ? 0 : title.amount - settled;
   const overdue = remaining > 0 && title.dueDate < reference;
   const partial = settled > 0 && remaining > 0;
   let status = 'aberto';
   if (partial) status = 'parcial';
   if (overdue) status = 'vencido';
-  if (remaining === 0) status = 'liquidado';
+  if (remaining === 0) status = cancellation ? 'cancelado' : 'liquidado';
 
   const reversed = new Set(movements.filter((movement) => movement.kind === 'reversal').map((movement) => movement.originalId));
   return {
@@ -89,6 +94,7 @@ function viewTitle(title, movements, reference) {
     overdue,
     partial,
     status,
+    cancellation,
     movements: movements.map((movement) => ({
       ...movement,
       reversed: reversed.has(movement.id),
@@ -100,8 +106,14 @@ function viewTitle(title, movements, reference) {
 
 export function getTitle(finance, id, reference = localDate()) {
   const title = finance.titles.find((entry) => entry.id === id && entry.issuedDate <= reference);
-  if (title) return viewTitle(title, movementsByTitle(finance, reference).get(id) ?? [], reference);
+  if (title) return viewTitle(title, movementsByTitle(finance, reference).get(id) ?? [], reference, titleCancellations(finance, reference).get(id));
   return undefined;
+}
+
+export function hasActiveTitle(finance, { clientId, serviceId }, reference = localDate()) {
+  const cancellations = titleCancellations(finance, reference);
+  return finance.titles.some(title => title.clientId === clientId && (!serviceId || title.serviceId === serviceId)
+    && title.issuedDate <= reference && !cancellations.has(title.id));
 }
 
 const agingGroups = [
@@ -158,6 +170,7 @@ export function listTitles(finance, filters = {}) {
   } = filters;
   const query = textKey(filters.query);
   const movementIndex = movementsByTitle(finance, reference);
+  const cancellations = titleCancellations(finance, reference);
   return finance.titles.filter((title) => title.issuedDate <= reference
     && (!direction || direction === 'all' || title.direction === direction)
     && (!clientId || title.clientId === clientId)
@@ -165,7 +178,7 @@ export function listTitles(finance, filters = {}) {
     && (!category || category === 'all' || title.category === category)
     && (!query || textKey(`${title.id} ${title.party} ${title.description} ${title.category}`).includes(query))
     && (metric || (matchAccount(title.accountId, accountId) && inRange(title.dueDate, start, end))))
-    .map((title) => viewTitle(title, movementIndex.get(title.id) ?? [], reference))
+    .map((title) => viewTitle(title, movementIndex.get(title.id) ?? [], reference, cancellations.get(title.id)))
     .filter((title) => (!status || status === 'all' || title.status === status || (status === 'parcial' && title.partial) || (status === 'em-aberto' && title.remaining > 0))
       && (!filters.agingKey || (title.direction === 'receber' && title.remaining > 0 && agingKey(title, reference) === filters.agingKey)))
     .map((title) => metric ? { ...title, filterAmount: metricAmount(title, { metric, accountId, start, end, reference, projectionEnd }) || 0 } : title)
@@ -287,9 +300,10 @@ function newId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function audit(finance, action, titleId, entity, reason = '') {
+function audit(finance, action, titleId, entity, reason = '', replacementTitleId) {
   finance.audit.push({
-    id: newId(), action, titleId, movementId: action === 'title-created' ? null : entity.id,
+    id: newId(), action, titleId, movementId: action.startsWith('settlement-') ? entity.id : null,
+    ...(replacementTitleId ? { replacementTitleId } : {}),
     date: entity.date || entity.issuedDate, createdAt: new Date().toISOString(),
     author: entity.author || demoAuthor, reason, requestId: entity.requestId || null,
   });
@@ -299,7 +313,18 @@ function repeatRequest(finance, requestId) {
   return requestId && finance.audit.some((entry) => entry.requestId === requestId);
 }
 
-export function createTitle(finance, input) {
+export function createAccount(finance, { name, openingDate, openingBalance }) {
+  name = String(name ?? '').trim();
+  if (!name || name.length > 100) throw new Error('Informe um nome de conta com até 100 caracteres.');
+  if (!isDate(openingDate) || openingDate > localDate()) throw new Error('Informe uma data de abertura até hoje.');
+  if (openingBalance !== null && !Number.isSafeInteger(openingBalance)) throw new Error('Confira o saldo inicial.');
+  if (finance.accounts.some(account => textKey(account.name) === textKey(name))) throw new Error('Já existe uma conta com esse nome.');
+  const account = { id: newId(), name, openingDate, openingBalance };
+  finance.accounts.push(account);
+  return account;
+}
+
+export function createTitle(finance, input, replacesId) {
   const description = String(input.description ?? '').trim();
   const party = String(input.party ?? '').trim();
   const { direction, amount, category, dueDate, accountId, requestId } = input;
@@ -312,7 +337,9 @@ export function createTitle(finance, input) {
   if (!isDate(dueDate) || !isDate(issuedDate) || issuedDate > localDate() || (expectedDate && !isDate(expectedDate))) throw new Error('Confira as datas do lançamento.');
   if (input.competence && !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.competence)) throw new Error('Informe uma competência válida.');
   if (!finance.accounts.some((account) => account.id === accountId)) throw new Error('Selecione uma conta válida.');
-  const duplicate = finance.titles.some((title) => title.direction === direction && title.amount === amount && title.dueDate === dueDate
+  const cancelled = titleCancellations(finance, issuedDate);
+  const duplicate = finance.titles.some((title) => title.id !== replacesId && !cancelled.has(title.id)
+    && title.direction === direction && title.amount === amount && title.dueDate === dueDate
     && title.accountId === accountId && textKey(title.party) === textKey(party) && textKey(title.description) === textKey(description));
   if (duplicate) throw new Error('Já existe um lançamento com esses mesmos dados.');
 
@@ -329,11 +356,33 @@ export function createTitle(finance, input) {
   return title;
 }
 
+export function titleForCorrection(finance, id, date = localDate()) {
+  const title = getTitle(finance, id, date);
+  if (!title) throw new Error('Lançamento não encontrado.');
+  if (title.cancellation) throw new Error('Este lançamento já foi cancelado.');
+  if (title.settled > 0 || finance.settlements.some(movement => movement.titleId === id && movement.date > date)) {
+    throw new Error('Estorne todas as baixas antes de corrigir ou cancelar este lançamento.');
+  }
+  return title;
+}
+
+export function correctTitle(finance, id, { reason, author, requestId }, replacement) {
+  const date = localDate();
+  titleForCorrection(finance, id, date);
+  if (repeatRequest(finance, requestId)) throw new Error('Esta correção já foi registrada.');
+  reason = String(reason ?? '').trim();
+  if (!reason || reason.length > 250) throw new Error('Informe o motivo da correção em até 250 caracteres.');
+  const newTitle = replacement ? createTitle(finance, { ...replacement, author, issuedDate: date, requestId: null }, id) : null;
+  audit(finance, 'title-cancelled', id, { date, author, requestId }, reason, newTitle?.id);
+  return newTitle;
+}
+
 export function recordSettlement(finance, id, input) {
   const title = finance.titles.find((entry) => entry.id === id);
   const { date, amount, accountId, requestId } = input;
   const account = finance.accounts.find((entry) => entry.id === accountId);
   if (!title) throw new Error('Lançamento não encontrado.');
+  if (titleCancellations(finance, localDate()).has(id)) throw new Error('Este lançamento foi cancelado.');
   if (repeatRequest(finance, requestId)) throw new Error('Esta baixa já foi registrada.');
   if (!account) throw new Error('Selecione a conta da movimentação.');
   if (!amountIsValid(amount)) throw new Error('Informe um valor maior que zero.');
@@ -398,7 +447,9 @@ export function createFinanceDemo(today = localDate()) {
       { id: 'operacional', name: 'Conta operacional', openingBalance: 85_000, openingDate },
       { id: 'caixa', name: 'Caixa do escritório', openingBalance: 50_000, openingDate },
     ],
-    titles: [], settlements: [], audit: [],
+    titles: [], settlements: [],
+    audit: /** @type {{ id: string, action: string, titleId: string, movementId: string | null, date: string,
+      createdAt: string, author: string, reason: string, replacementTitleId?: string, requestId?: string | null }[]} */ ([]),
   };
   const parties = {
     horizonte: 'Horizonte Studio', lumina: 'Lumina Clínica', vertice: 'Vértice Engenharia',

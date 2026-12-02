@@ -64,7 +64,12 @@
 .fin-table .fin-overdue-text, .fin-danger { color: #9e3328; }
 .fin-empty { display: grid; place-items: center; gap: 5px; min-height: 190px; padding: 20px; text-align: center; }
 .fin-empty svg { color: var(--fin-muted); margin-bottom: 5px; }
+.fin-empty h2 { margin: 0; font-size: 1.13rem; }
 .fin-empty p { margin: 0; font-size: .875rem; }
+.fin-empty > button { margin-top: 10px; }
+.fin-view--accounts .fin-table { min-width: 0; }
+.fin-view--accounts td { overflow-wrap: anywhere; }
+.fin-view--accounts .fin-num { white-space: normal; }
 .fin-reference, .fin-active-scope { margin: 0 24px 16px; background: var(--fin-tint); padding: 10px 13px; border: 1px solid var(--fin-line); border-radius: 7px; color: var(--fin-muted); font-size: .85rem; }
 .fin-active-scope { width: fit-content; color: var(--fin-blue); }
 .fin-opening { display: flex; flex-wrap: wrap; gap: 8px 23px; padding: 13px 24px; font-size: .8125rem; color: var(--fin-muted); border-bottom: 1px solid var(--fin-line); }
@@ -98,7 +103,8 @@
 .fin-history li { display: flex; justify-content: space-between; align-items: start; gap: 7px 16px; padding: 10px 0; border-bottom: 1px solid var(--fin-line); font-size: .875rem; }
 .fin-history-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 4px 12px; }
 .fin-text-button { min-height: 38px; }
-.fin-error { padding: 9px 11px; margin: 12px 0 3px; border-radius: 6px; background: #fff0ea; color: #9e3328; font-size: .875rem; }
+.fin-error, .fin-conflict { padding: 9px 11px; margin: 12px 0 3px; border-radius: 6px; background: #fff0ea; color: #9e3328; font-size: .875rem; }
+.fin-conflict { background: #fff2cf; color: #755100; }
 
 @media (max-width: 1170px) {
   .fin-page .fin-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -107,11 +113,13 @@
 @media (max-width: 700px) {
   .fin-page { gap: 16px; }
   .fin-page-heading { flex-wrap: wrap; align-items: flex-start; gap: 12px; }
-  .fin-view--receipts .fin-section-header { flex-wrap: wrap; justify-content: flex-start; }
+  :is(.fin-view--receipts, .fin-view--accounts) .fin-section-header { flex-wrap: wrap; justify-content: flex-start; }
   .fin-page-heading p { font-size: .875rem; }
   .fin-page .fin-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .fin-search { grid-column: 1 / -1; }
-  .fin-tabs { padding-inline: 10px; gap: 9px; }
+  .fin-tabs { flex-wrap: wrap; padding-inline: 10px; gap: 0 9px; }
+  .fin-tab { padding-block: 12px; }
+  .fin-view--accounts .fin-table th { white-space: normal; }
   .fin-section-header, .fin-page .fin-filters, .fin-results-meta, .fin-opening, .fin-table :is(th,td):first-child { padding-inline-start: 15px; }
   .fin-section-header, .fin-page .fin-filters, .fin-results-meta, .fin-opening, .fin-table :is(th,td):last-child { padding-inline-end: 15px; }
   .fin-reference, .fin-active-scope { margin-inline: 15px; }

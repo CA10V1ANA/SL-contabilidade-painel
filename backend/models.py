@@ -19,7 +19,7 @@ RecordId = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_-]{1,128}$')]
 Label = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 ISODate = Annotated[str, AfterValidator(iso_date)]
 Cents = Annotated[int, Field(gt=0, le=MAX_INTEGER)]
-AuditAction = Literal['title-created', 'settlement-created', 'settlement-reversed', 'settlement-reconciled']
+AuditAction = Literal['title-created', 'title-cancelled', 'settlement-created', 'settlement-reversed', 'settlement-reconciled']
 
 
 class Record(BaseModel):
@@ -66,6 +66,7 @@ class Audit(Record):
     date: ISODate
     author: Label
     movementId: RecordId | None = None
+    replacementTitleId: RecordId | None = None
     requestId: RecordId | None = None
     reason: str = ''
 
@@ -151,12 +152,34 @@ class Snapshot(BaseModel):
             if task.clientId and task.clientId not in clients:
                 raise ValueError('Tarefa sem cliente válido.')
 
+        cancellations = {}
+        replacements = set()
+        title_positions = {title_id: position for position, title_id in enumerate(titles)}
+        for event in self.finance.audit:
+            if event.action != 'title-cancelled':
+                if event.replacementTitleId:
+                    raise ValueError('Só um cancelamento pode indicar um lançamento substituto.')
+                continue
+            original = titles.get(event.titleId)
+            if (not original or event.titleId in cancellations or event.movementId
+                    or event.date < original.issuedDate or not 1 <= len(event.reason.strip()) <= 250):
+                raise ValueError('Cancelamento sem lançamento, motivo ou data válida.')
+            if event.replacementTitleId:
+                replacement = titles.get(event.replacementTitleId)
+                if (not replacement or replacement.id in replacements or replacement.issuedDate != event.date
+                        or title_positions[replacement.id] <= title_positions[original.id]):
+                    raise ValueError('O lançamento substituto deve ser novo e vinculado a um único cancelamento.')
+                replacements.add(replacement.id)
+            cancellations[event.titleId] = event
+
         title_keys = set()
         for title in titles.values():
             if title.accountId not in accounts or (title.clientId and title.clientId not in clients):
                 raise ValueError('Lançamento sem conta ou cliente válido.')
             if title.serviceId and (title.serviceId not in processes or processes[title.serviceId].clientId != title.clientId):
                 raise ValueError('Atendimento não pertence ao cliente do lançamento.')
+            if title.id in cancellations:
+                continue
             key = (title.direction, title.accountId, title.amount, title.dueDate, normalize_label(title.description), normalize_label(title.party))
             if key in title_keys:
                 raise ValueError('Lançamento financeiro duplicado.')
@@ -165,6 +188,9 @@ class Snapshot(BaseModel):
         validation_audit = {
             ('title-created', title.id, None): (title.issuedDate, None) for title in titles.values()
         }
+        validation_audit.update({
+            ('title-cancelled', title_id, None): (event.date, None) for title_id, event in cancellations.items()
+        })
         reversed_ids = set()
         daily_changes = defaultdict(lambda: defaultdict(int))
         for movement in movements.values():
@@ -172,6 +198,8 @@ class Snapshot(BaseModel):
                 raise ValueError('Baixa sem título ou conta válida.')
             if movement.date < max(titles[movement.titleId].issuedDate, accounts[movement.accountId].openingDate):
                 raise ValueError('A baixa antecede a emissão do título ou a abertura da conta.')
+            if movement.titleId in cancellations and movement.date > cancellations[movement.titleId].date:
+                raise ValueError('Um lançamento cancelado não pode receber movimentações posteriores.')
 
             if movement.kind == 'reversal':
                 original = movements.get(movement.originalId)
@@ -196,6 +224,8 @@ class Snapshot(BaseModel):
         active_keys = set()
         for movement in movements.values():
             if movement.kind == 'settlement' and movement.id not in reversed_ids:
+                if movement.titleId in cancellations:
+                    raise ValueError('Estorne todas as baixas antes de cancelar o lançamento.')
                 key = (movement.titleId, movement.accountId, movement.date, movement.amount)
                 if key in active_keys:
                     raise ValueError('Baixa ativa com a mesma data, conta e valor.')
@@ -220,7 +250,7 @@ class Snapshot(BaseModel):
                     raise ValueError('Identificador de operação duplicado.')
                 request_ids.add(event.requestId)
         if validation_audit:
-            raise ValueError('Todos os títulos, baixas, conferências e estornos devem ter histórico.')
+            raise ValueError('Todos os lançamentos, cancelamentos, baixas, conferências e estornos devem ter histórico.')
 
         return self
 

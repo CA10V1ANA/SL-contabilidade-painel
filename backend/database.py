@@ -9,7 +9,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from .models import Snapshot
+from .models import Snapshot, normalize_label
 
 DEFAULT_DATABASE_URL = 'postgresql://sl_painel:sl_demo_local@127.0.0.1:5433/sl_contabilidade'
 SCHEMA = Path(__file__).with_name('schema.sql')
@@ -118,6 +118,23 @@ def _protect_financial_history(previous: dict, state: dict):
 
 
 def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str, timestamp: str):
+    account_names = {normalize_label(account['name']) for account in previous['accounts']}
+    for account in requested['accounts'][len(previous['accounts']):]:
+        name = normalize_label(account['name'])
+        if not name or name in account_names:
+            raise InvalidSnapshot('Informe um nome de conta ainda não cadastrado.')
+        account_names.add(name)
+
+    old_titles = {record['id'] for record in previous['titles']}
+    cancelled_titles = {event['titleId'] for event in previous['audit'] if event['action'] == 'title-cancelled'}
+    for event in requested['audit'][len(previous['audit']):]:
+        if event['action'] == 'title-cancelled' and (
+            event['titleId'] not in old_titles or event.get('replacementTitleId') in old_titles
+        ):
+            raise InvalidSnapshot('Cancele um título existente e registre a substituição na mesma operação.')
+    if any(movement['titleId'] in cancelled_titles for movement in requested['settlements'][len(previous['settlements']):]):
+        raise InvalidSnapshot('Um lançamento cancelado não pode receber novas movimentações.')
+
     for name in ('titles', 'settlements', 'audit'):
         existing = {record['id']: record for record in previous[name]}
         for record in requested[name]:

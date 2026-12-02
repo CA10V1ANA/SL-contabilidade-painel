@@ -1,7 +1,8 @@
 import {
-  categories, createTitle, getTitle, listAudit, listMovements, listTitles, localDate,
-  money, reconcileSettlement, recordSettlement, reverseSettlement, shortDate,
+  categories, correctTitle, createAccount, createTitle, getTitle, listAudit, listMovements, listTitles, localDate,
+  money, reconcileSettlement, recordSettlement, reverseSettlement, shortDate, titleForCorrection,
 } from './finance.js';
+import { WorkspaceConflict } from './api';
 import { openSettlementReceipt } from './business-documents.js';
 import { icon } from './icons.js';
 import { escapeHtml as e } from './shared.js';
@@ -10,6 +11,7 @@ const tabs = [
   ['receivable', 'Cobranças de clientes'],
   ['payable', 'Contas a pagar'],
   ['activity', 'Movimentações'],
+  ['accounts', 'Contas'],
   ['audit', 'Auditoria'],
 ];
 
@@ -36,6 +38,7 @@ const agingLabels = {
 
 const actionLabels = {
   'title-created': 'Lançamento criado',
+  'title-cancelled': 'Lançamento cancelado',
   'settlement-created': 'Baixa registrada',
   'settlement-reversed': 'Estorno registrado',
   'settlement-reconciled': 'Baixa conferida',
@@ -54,6 +57,7 @@ function badge(label, theme) {
 }
 
 function titleStatus(title) {
+  if (title.cancellation) return badge(title.cancellation.replacementTitleId ? 'Substituído' : 'Cancelado', 'red');
   if (title.remaining === 0) return badge(title.direction === 'receber' ? 'Recebido' : 'Pago', 'green');
   const badges = [];
   if (title.overdue) badges.push(badge('Vencido', 'red'));
@@ -69,24 +73,28 @@ function empty(text) {
   return `<div class="fin-empty">${icon('search', 24)}<strong>Nenhum registro encontrado</strong><p>${e(text)}</p></div>`;
 }
 
-function table(headers, rows) {
-  return `<div class="fin-table-scroll" tabindex="0" role="region" aria-label="Lista de registros financeiros"><table class="fin-table"><thead><tr>${headers.map(([label, numeric]) => `<th scope="col"${numeric ? ' class="fin-num"' : ''}>${label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+function table(headers, rows, label = 'Lista de registros financeiros') {
+  return `<div class="fin-table-scroll" tabindex="0" role="region" aria-label="${e(label)}"><table class="fin-table"><thead><tr>${headers.map(([label, numeric]) => `<th scope="col"${numeric ? ' class="fin-num"' : ''}>${label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function accountOptions(finance, selected = '') {
   return finance.accounts.map(account => option(account.id, account.name, selected)).join('');
 }
 
-function amountInCents(raw) {
-  const amount = String(raw).trim();
+function amountInCents(raw, signed = false) {
+  const input = String(raw).trim();
+  if (signed && !input) return null;
+  const negative = signed && input.startsWith('-');
+  const amount = negative ? input.slice(1) : input;
   const grouped = /^\d{1,3}(\.\d{3})+(,\d{1,2})?$/;
   const decimal = /^\d+([,.]\d{1,2})?$/;
   if (!grouped.test(amount) && !decimal.test(amount)) throw new Error('Informe um valor válido, como 150,00.');
   const normalized = grouped.test(amount) ? amount.replaceAll('.', '').replace(',', '.') : amount.replace(',', '.');
   const [whole, fraction = ''] = normalized.split('.');
   const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
-  if (!Number.isSafeInteger(cents) || cents <= 0) throw new Error('Informe um valor maior que zero.');
-  return cents;
+  if (!Number.isSafeInteger(cents)) throw new Error('Informe um valor menor.');
+  if (!signed && cents <= 0) throw new Error('Informe um valor maior que zero.');
+  return negative && cents ? -cents : cents;
 }
 
 function inputAmount(cents) {
@@ -163,6 +171,7 @@ export function mountFinance(root, ctx) {
   const reference = scope.reference || ctx.reference || localDate();
   const historical = reference < localDate();
   const canWrite = !historical && ctx.canEdit !== false;
+  const currentState = () => ctx.getState?.() ?? ctx.state;
   const initialPosition = positions[scope.metric];
   const isReceiptScope = () => scope.receipts === true || scope.receipts === 'true';
   let view = retained?.view || (isReceiptScope() ? 'activity' : scope.view || initialPosition?.[0] || 'receivable');
@@ -175,7 +184,7 @@ export function mountFinance(root, ctx) {
   root.innerHTML = `<section class="fin-page">
     <header class="fin-page-heading">
       <div><h1>Financeiro</h1><p>Acompanhe cobranças, despesas e baixas da SL Contabilidade.</p></div>
-      ${canWrite ? `<button type="button" class="button button-primary" data-new-title>${icon('plus', 18)} Novo lançamento</button>` : ''}
+      ${canWrite && finance.accounts.length ? `<button type="button" class="button button-primary" data-new-title>${icon('plus', 18)} Novo lançamento</button>` : ''}
     </header>
     <div class="fin-notice" role="status" tabindex="-1"${notice ? '' : ' hidden'}>${e(notice)}</div>
     <section class="panel fin-panel" aria-label="Lançamentos financeiros">
@@ -204,6 +213,23 @@ export function mountFinance(root, ctx) {
     const scopedProcess = processes.find(process => process.id === scope.serviceId);
 
     nav.innerHTML = tabs.map(([key, label]) => `<button type="button" class="fin-tab" data-tab="${key}" aria-pressed="${view === key}">${label}</button>`).join('');
+    if (view === 'accounts') {
+      const accountRows = finance.accounts.map(account => `<tr><td><strong>${e(account.name)}</strong></td><td>${e(account.openingDate.split('-').reverse().join('/'))}</td>
+        <td class="fin-num">${account.openingBalance == null ? 'Desconhecido' : money(account.openingBalance)}</td></tr>`).join('');
+      content.classList.add('fin-view--accounts');
+      content.innerHTML = `<header class="fin-section-header"><div><h2>Contas financeiras</h2><p>Cadastre as contas usadas nos lançamentos e o saldo inicial de cada uma.</p></div>
+        ${canWrite ? '<button type="button" class="button button-primary" data-new-account>Cadastrar conta</button>' : ''}</header>
+        ${accountRows ? table([['Conta'], ['Data de abertura'], ['Saldo inicial', true]], accountRows, 'Contas financeiras')
+          : empty(canWrite ? 'Cadastre a primeira conta para começar a lançar.' : 'A equipe financeira ainda não cadastrou contas.')}`;
+      return;
+    }
+    content.classList.remove('fin-view--accounts');
+    if (!finance.accounts.length && isTitleList) {
+      content.innerHTML = `<div class="fin-empty"><h2>Nenhuma conta cadastrada</h2>
+        <p>${canWrite ? 'Cadastre uma conta com a data de abertura e o saldo inicial para criar o primeiro lançamento.' : 'Os lançamentos ficam disponíveis assim que a equipe financeira cadastrar uma conta.'}</p>
+        ${canWrite ? '<button type="button" class="button button-primary" data-setup-account>Configurar primeira conta</button>' : ''}</div>`;
+      return;
+    }
     content.innerHTML = `<header class="fin-section-header">
         <div><h2>${e(currentTitle)}</h2><p>${e(currentNote)}</p></div>
         ${receipts ? '<button type="button" class="button button-secondary fin-small-button" data-service-charges>Ver cobranças do atendimento</button>' :
@@ -214,7 +240,7 @@ export function mountFinance(root, ctx) {
       ${historical ? `<p class="fin-reference">Consulta histórica em ${e(shortDate(reference))}. As baixas ficam disponíveis na posição de hoje.</p>` : ''}
       <form class="fin-filters" aria-label="Filtros de lançamentos">
         <label class="fin-search"><span>Busca</span><span class="fin-input-icon">${icon('search', 17)}<input type="search" name="query" placeholder="Cliente, empresa ou descrição" value="${e(scope.query ?? '')}"></span></label>
-        ${isTitleList ? `<label><span>${direction === 'receber' ? 'Serviço' : 'Categoria'}</span><select name="category">${option('', 'Todas')}${categoryOptions.map(item => option(item, item, scope.category)).join('')}</select></label><label><span>Situação</span><select name="status">${option('', 'Todas')}${[['em-aberto','Em aberto'],['parcial','Parcial'],['vencido','Vencido'],['liquidado','Liquidado']].map(([value,label]) => option(value,label,scope.status)).join('')}</select></label>` : ''}
+        ${isTitleList ? `<label><span>${direction === 'receber' ? 'Serviço' : 'Categoria'}</span><select name="category">${option('', 'Todas')}${categoryOptions.map(item => option(item, item, scope.category)).join('')}</select></label><label><span>Situação</span><select name="status">${option('', 'Todas')}${[['em-aberto','Em aberto'],['parcial','Parcial'],['vencido','Vencido'],['liquidado','Liquidado'],['cancelado','Cancelado ou substituído']].map(([value,label]) => option(value,label,scope.status)).join('')}</select></label>` : ''}
         ${view !== 'audit' ? `<label><span>Conta</span><select name="accountId">${option('', 'Todas as contas')}${accountOptions(finance, scope.accountId)}</select></label>` : ''}
         ${showDates ? `<label><span>${isTitleList ? 'Vencimento de' : 'Data inicial'}</span><input type="date" name="start" value="${e(scope.start ?? '')}" aria-label="${isTitleList ? 'Vencimento a partir de' : 'Data inicial'}"></label>
         <label><span>${isTitleList ? 'Vencimento até' : 'Data final'}</span><input type="date" name="end" value="${e(scope.end ?? '')}"></label>` : ''}
@@ -331,62 +357,78 @@ export function mountFinance(root, ctx) {
     dialog.addEventListener('close', () => {
       dialog.remove();
       if (previous?.isConnected) previous.focus();
+      else if (!document.querySelector('dialog[open]')) {
+        (document.querySelector('.fin-notice:not([hidden])') ?? document.getElementById('conteudo'))?.focus({ preventScroll: true });
+      }
     });
-    root.append(dialog);
+    (ctx.dialogs ?? root).append(dialog);
     return { dialog, body: dialog.querySelector('.fin-dialog-body') };
   }
 
   function reviewForm(body, { confirmLabel, fields, review, submit, afterSave }) {
     body.innerHTML = `<form>${fields}<p class="fin-error" role="alert" hidden></p><div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-cancel>Cancelar</button><button type="submit" class="button button-primary">Revisar</button></div></form><section class="fin-review" hidden></section>`;
+    const dialog = body.closest('dialog');
+    const close = dialog.querySelector('.fin-close');
     const form = body.querySelector('form');
+    const formError = form.querySelector('.fin-error');
     const reviewPane = body.querySelector('.fin-review');
-    form.querySelector('[data-cancel]').addEventListener('click', () => body.closest('dialog').close());
-    form.addEventListener('submit', event => {
-      event.preventDefault();
-      const formError = form.querySelector('.fin-error');
+    const showForm = () => {
+      reviewPane.hidden = true;
+      form.hidden = false;
+      form.querySelector('input, select, textarea')?.focus();
+    };
+    function showReview(conflict = '') {
       formError.hidden = true;
+      let result;
       try {
-        const { values, summary } = review(Object.fromEntries(new FormData(form)));
-        reviewPane.innerHTML = `<h3 tabindex="-1">Confira os dados</h3><dl class="fin-review-list">${summary.map(([label,value]) => `<div><dt>${e(label)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl><p class="fin-error" role="alert" hidden></p><div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-back>Voltar</button><button type="button" class="button button-primary" data-confirm>${e(confirmLabel)}</button></div>`;
-        reviewPane.hidden = false;
-        form.hidden = true;
-        reviewPane.querySelector('h3').focus();
-        const back = reviewPane.querySelector('[data-back]');
-        back.addEventListener('click', () => {
-          reviewPane.hidden = true;
-          form.hidden = false;
-          form.querySelector('input, select, textarea')?.focus();
-        });
-        const confirm = reviewPane.querySelector('[data-confirm]');
-        confirm.addEventListener('click', async () => {
-          const dialog = body.closest('dialog');
-          const close = dialog.querySelector('.fin-close');
-          const feedback = reviewPane.querySelector('.fin-error');
-          feedback.hidden = true;
-          dialog.setAttribute('aria-busy', 'true');
-          confirm.style.minInlineSize = `${Math.ceil(confirm.getBoundingClientRect().width)}px`;
-          confirm.disabled = back.disabled = close.disabled = true;
-          confirm.textContent = 'Salvando…';
-          let saved;
-          try {
-            saved = await submit(values);
-            dialog.close();
-          } catch (error) {
+        result = review(Object.fromEntries(new FormData(form)));
+      } catch (error) {
+        if (conflict) showForm();
+        formError.textContent = [conflict, error.message].filter(Boolean).join(' ');
+        formError.hidden = false;
+        return;
+      }
+      const { values, summary } = result;
+      reviewPane.innerHTML = `<h3 tabindex="-1">Confira os dados</h3>${conflict ? `<p class="fin-conflict" role="status">${e(conflict)}</p>` : ''}
+        <dl class="fin-review-list">${summary.map(([label,value]) => `<div><dt>${e(label)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl>
+        <p class="fin-error" role="alert" hidden></p><div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-back>Voltar</button><button type="button" class="button button-primary" data-confirm>${e(confirmLabel)}</button></div>`;
+      reviewPane.hidden = false;
+      form.hidden = true;
+      reviewPane.querySelector('h3').focus();
+      const back = reviewPane.querySelector('[data-back]');
+      const confirm = reviewPane.querySelector('[data-confirm]');
+      back.addEventListener('click', showForm);
+      confirm.addEventListener('click', async () => {
+        const feedback = reviewPane.querySelector('.fin-error');
+        feedback.hidden = true;
+        dialog.setAttribute('aria-busy', 'true');
+        confirm.style.minInlineSize = `${Math.ceil(confirm.getBoundingClientRect().width)}px`;
+        confirm.disabled = back.disabled = close.disabled = true;
+        confirm.textContent = 'Salvando…';
+        let saved;
+        try {
+          saved = await submit(values);
+        } catch (error) {
+          if (error instanceof WorkspaceConflict && error.refreshed) showReview(error.message);
+          else {
             feedback.textContent = error.message;
             feedback.hidden = false;
-            return;
-          } finally {
-            dialog.removeAttribute('aria-busy');
-            confirm.disabled = back.disabled = close.disabled = false;
-            confirm.textContent = confirmLabel;
-            confirm.style.removeProperty('min-inline-size');
           }
-          afterSave?.(saved);
-        });
-      } catch (error) {
-        formError.textContent = error.message;
-        formError.hidden = false;
-      }
+          return;
+        } finally {
+          dialog.removeAttribute('aria-busy');
+          confirm.disabled = back.disabled = close.disabled = false;
+          confirm.textContent = confirmLabel;
+          confirm.style.removeProperty('min-inline-size');
+        }
+        dialog.close();
+        afterSave?.(saved);
+      });
+    }
+    form.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      showReview();
     });
     return form;
   }
@@ -398,6 +440,30 @@ export function mountFinance(root, ctx) {
     openSettlementReceipt({ title, settlement, serviceName, isPreview: ctx.isPreview });
   }
 
+  function openNewAccount() {
+    if (!canWrite) return;
+    const today = localDate();
+    const { dialog, body } = openDialog('Cadastrar conta');
+    reviewForm(body, {
+      confirmLabel: 'Salvar conta',
+      fields: `<div class="fin-form-grid">
+        <label class="fin-wide">Nome da conta<input name="name" maxlength="100" required autofocus></label>
+        <label>Data de abertura<input type="date" name="openingDate" value="${today}" max="${today}" required></label>
+        <label>Saldo inicial (R$)<input name="openingBalance" inputmode="decimal" maxlength="24" placeholder="0,00" aria-describedby="opening-balance-help"></label>
+        <p class="fin-wide fin-billing-note" id="opening-balance-help">Informe zero quando o saldo era zero. Deixe em branco se o saldo for desconhecido.</p>
+      </div>`,
+      review(fields) {
+        const draft = { ...fields, openingBalance: amountInCents(fields.openingBalance, true) };
+        const { accounts } = currentState().finance;
+        const account = createAccount({ accounts: [...accounts] }, draft);
+        return { values: draft, summary: [['Conta', account.name], ['Data de abertura', account.openingDate.split('-').reverse().join('/')],
+          ['Saldo inicial', account.openingBalance == null ? 'Desconhecido' : money(account.openingBalance)]] };
+      },
+      submit: values => commit('Conta cadastrada. Você já pode criar um lançamento.', next => createAccount(next, values)),
+    });
+    dialog.showModal();
+  }
+
   function openPayment(title) {
     if (!canWrite || title.remaining <= 0) return;
     const receiving = title.direction === 'receber';
@@ -407,13 +473,17 @@ export function mountFinance(root, ctx) {
     const { dialog, body } = openDialog(label);
     reviewForm(body, {
       confirmLabel: receiving ? 'Confirmar recebimento' : 'Confirmar pagamento',
-      fields: `<div class="fin-dialog-summary"><strong>${e(title.party)}</strong><span>${e(title.description)} · ${money(title.remaining)} em aberto</span></div><div class="fin-form-grid"><label>Valor da baixa (R$)<input name="amount" inputmode="decimal" value="${e(inputAmount(title.remaining))}" required autofocus></label><label>Data efetiva<input type="date" name="date" value="${today}" max="${today}" required></label><label class="fin-wide">Conta<select name="accountId" required>${option('', 'Selecione uma conta')}${accountOptions(finance, title.accountId)}</select></label></div>`,
+      fields: `<div class="fin-dialog-summary"><strong>${e(title.party)}</strong><span data-current-balance>${e(title.description)} · ${money(title.remaining)} em aberto</span></div><div class="fin-form-grid"><label>Valor da baixa (R$)<input name="amount" inputmode="decimal" value="${e(inputAmount(title.remaining))}" required autofocus></label><label>Data efetiva<input type="date" name="date" value="${today}" max="${today}" required></label><label class="fin-wide">Conta<select name="accountId" required>${option('', 'Selecione uma conta')}${accountOptions(finance, title.accountId)}</select></label></div>`,
       review(fields) {
+        const latest = currentState().finance;
+        const currentTitle = getTitle(latest, title.id);
+        if (!currentTitle || currentTitle.cancellation) throw new Error('Este lançamento foi cancelado ou está indisponível.');
+        body.querySelector('[data-current-balance]').textContent = `${currentTitle.description} · ${money(currentTitle.remaining)} em aberto`;
         const amount = amountInCents(fields.amount);
-        if (amount > title.remaining) throw new Error(`O valor máximo disponível é ${money(title.remaining)}.`);
+        if (amount > currentTitle.remaining) throw new Error(`O valor máximo disponível agora é ${money(currentTitle.remaining)}.`);
         return {
           values: { ...fields, amount, author: ctx.actor, requestId },
-          summary: [['Lançamento', title.description], ['Cliente ou fornecedor', title.party], ['Valor da baixa', money(amount)], ['Saldo após a baixa', money(title.remaining - amount)], ['Data efetiva', shortDate(fields.date)], ['Conta', finance.accounts.find(item => item.id === fields.accountId)?.name ?? '']],
+          summary: [['Lançamento', currentTitle.description], ['Cliente ou fornecedor', currentTitle.party], ['Valor da baixa', money(amount)], ['Saldo após a baixa', money(currentTitle.remaining - amount)], ['Data efetiva', shortDate(fields.date)], ['Conta', latest.accounts.find(item => item.id === fields.accountId)?.name ?? '']],
         };
       },
       submit: values => commit(receiving ? 'Recebimento registrado com sucesso.' : 'Pagamento registrado com sucesso.', next => recordSettlement(next, title.id, values)),
@@ -422,49 +492,60 @@ export function mountFinance(root, ctx) {
     dialog.showModal();
   }
 
-  function openNewTitle() {
+  function openNewTitle(original) {
     if (!canWrite) return;
+    if (!finance.accounts.length) return;
     const today = localDate();
-    const initialDirection = view === 'payable' ? 'pagar' : 'receber';
+    const initialDirection = original?.direction ?? (view === 'payable' ? 'pagar' : 'receber');
+    const initialClient = original ? original.clientId : scope.clientId;
+    const selectedAccount = original?.accountId ?? (finance.accounts.length === 1 ? finance.accounts[0].id : scope.accountId);
     const requestId = requestToken();
-    const { dialog, body } = openDialog('Novo lançamento');
+    const { dialog, body } = openDialog(original ? 'Corrigir lançamento' : 'Novo lançamento');
     const form = reviewForm(body, {
-      confirmLabel: 'Criar lançamento',
+      confirmLabel: original ? 'Confirmar substituição' : 'Criar lançamento',
       fields: `<div class="fin-form-grid">
+        ${original ? `<p class="fin-wide fin-billing-note">Revise os dados de ${e(original.id)}. Ao confirmar, o original será cancelado e o novo lançamento ficará vinculado a ele.</p>` : ''}
         <label>Tipo<select name="direction">${option('receber', 'Conta a receber', initialDirection)}${option('pagar', 'Conta a pagar', initialDirection)}</select></label>
         <label><span data-category-label>Serviço</span><select name="category" required></select></label>
-        <label class="fin-wide">Descrição<input name="description" maxlength="120" placeholder="Ex.: Honorários contábeis do mês" required autofocus></label>
-        <label class="fin-wide" data-client-field>Cliente cadastrado<select name="clientId">${option('', 'Selecionar cliente (opcional)')}${clients.filter(client => client.status !== 'archived').map(client => option(client.id, client.name, scope.clientId)).join('')}</select></label>
-        <label class="fin-wide"><span data-party-label>Cliente ou empresa</span><input name="party" maxlength="100" required></label>
+        <label class="fin-wide">Descrição<input name="description" maxlength="120" placeholder="Ex.: Honorários contábeis do mês" value="${e(original?.description ?? '')}" required autofocus></label>
+        <label class="fin-wide" data-client-field>Cliente cadastrado<select name="clientId">${option('', 'Selecionar cliente (opcional)')}${clients.filter(client => client.status !== 'archived' || client.id === initialClient).map(client => option(client.id, client.name, initialClient)).join('')}</select></label>
+        <label class="fin-wide"><span data-party-label>Cliente ou empresa</span><input name="party" maxlength="100" value="${e(original?.party ?? '')}" required></label>
         <p class="fin-wide fin-billing-note" data-billing-note hidden></p>
         <label class="fin-wide" data-process-field hidden>Atendimento vinculado<select name="serviceId"></select></label>
-        <label>Valor (R$)<input name="amount" inputmode="decimal" placeholder="0,00" required></label>
-        <label>Conta prevista<select name="accountId" required>${option('', 'Selecione uma conta')}${accountOptions(finance, scope.accountId)}</select></label>
-        <label>Vencimento<input type="date" name="dueDate" value="${today}" required></label>
-        <label>Competência <small>(opcional)</small><input type="month" name="competence"></label>
-        <label class="fin-wide">Previsão de baixa <small>(opcional)</small><input type="date" name="expectedDate"></label>
+        <label>Valor (R$)<input name="amount" inputmode="decimal" placeholder="0,00" value="${original ? e(inputAmount(original.amount)) : ''}" required></label>
+        <label>Conta prevista<select name="accountId" required>${option('', 'Selecione uma conta')}${accountOptions(finance, selectedAccount)}</select></label>
+        <label>Vencimento<input type="date" name="dueDate" value="${e(original?.dueDate ?? today)}" required></label>
+        <label>Competência <small>(opcional)</small><input type="month" name="competence" value="${e(original?.competence ?? '')}"></label>
+        <label class="fin-wide">Previsão de baixa <small>(opcional)</small><input type="date" name="expectedDate" value="${e(original?.expectedDate ?? '')}"></label>
+        ${original ? '<label class="fin-wide">Motivo da correção<textarea name="reason" maxlength="250" rows="3" required></textarea></label>' : ''}
       </div>`,
       review(fields) {
+        const latest = currentState();
+        if (original) titleForCorrection(latest.finance, original.id);
         const { direction, clientId, serviceId } = fields;
         const description = fields.description.trim();
         const party = fields.party.trim();
         if (!description || !party) throw new Error('Preencha a descrição e o cliente ou fornecedor.');
+        const reason = fields.reason?.trim();
+        if (original && !reason) throw new Error('Informe o motivo da correção.');
         const amount = amountInCents(fields.amount);
-        const matchingCompanies = clients.filter(client => [client.name, client.legalName].some(name => name && searchKey(name) === searchKey(party)));
+        const matchingCompanies = latest.operations.clients.filter(client => [client.name, client.legalName].some(name => name && searchKey(name) === searchKey(party)));
         const partyCompany = matchingCompanies.find(client => client.id === clientId) ?? (matchingCompanies.length === 1 ? matchingCompanies[0] : undefined);
-        const partyDocument = direction === 'receber' ? partyCompany?.cnpj : null;
+        const partyDocument = direction === 'receber' ? partyCompany?.cnpj ?? (party === original?.party ? original.partyDocument : null) : null;
         return {
-          values: { ...fields, description, party, partyDocument, amount, issuedDate: today, author: ctx.actor, requestId, clientId: direction === 'receber' ? clientId : '', serviceId: direction === 'receber' ? serviceId : '' },
-          summary: [['Tipo', direction === 'receber' ? 'Conta a receber' : 'Conta a pagar'], ['Descrição', description], ['Cliente ou fornecedor', party], ['Categoria', fields.category], ['Valor', money(amount)], ['Vencimento', shortDate(fields.dueDate)], ['Conta prevista', finance.accounts.find(item => item.id === fields.accountId)?.name ?? ''], ...(fields.competence ? [['Competência', fields.competence]] : []), ...(fields.expectedDate ? [['Previsão de baixa', shortDate(fields.expectedDate)]] : []), ...(serviceId ? [['Atendimento', processes.find(item => item.id === serviceId)?.title ?? '']] : [])],
+          values: { ...fields, reason, description, party, partyDocument, amount, issuedDate: localDate(), author: ctx.actor, requestId, clientId: direction === 'receber' ? clientId : '', serviceId: direction === 'receber' ? serviceId : '' },
+          summary: [...(original ? [['Título a substituir', original.id], ['Motivo', reason]] : []), ['Tipo', direction === 'receber' ? 'Conta a receber' : 'Conta a pagar'], ['Descrição', description], ['Cliente ou fornecedor', party], ['Categoria', fields.category], ['Valor', money(amount)], ['Vencimento', shortDate(fields.dueDate)], ['Conta prevista', latest.finance.accounts.find(item => item.id === fields.accountId)?.name ?? ''], ...(fields.competence ? [['Competência', fields.competence]] : []), ...(fields.expectedDate ? [['Previsão de baixa', shortDate(fields.expectedDate)]] : []), ...(serviceId ? [['Atendimento', latest.operations.processes.find(item => item.id === serviceId)?.title ?? '']] : [])],
         };
       },
-      submit: values => commit('Lançamento criado com sucesso.', next => createTitle(next, values)),
+      submit: values => original
+        ? commit('Lançamento substituído. A correção ficou no histórico.', next => correctTitle(next, original.id, values, values))
+        : commit('Lançamento criado com sucesso.', next => createTitle(next, values)),
     });
 
-    function updateProcessList(selected) {
+    function updateProcessList(selected, syncParty = true) {
       const client = clients.find(item => item.id === form.elements.clientId.value);
       const linked = client ? processes.filter(item => item.clientId === client.id) : [];
-      if (client) form.elements.party.value = client.name;
+      if (client && syncParty) form.elements.party.value = client.name;
       const billingCompany = clients.find(item => item.id === client?.billingCompanyId);
       const billingNote = form.querySelector('[data-billing-note]');
       billingNote.textContent = [billingCompany && `Mensalidade coberta por ${billingCompany.name}.`, client?.billingNote].filter(Boolean).join(' ');
@@ -473,22 +554,43 @@ export function mountFinance(root, ctx) {
       form.elements.serviceId.innerHTML = option('', 'Nenhum') + linked.map(item => option(item.id, item.title, selected)).join('');
     }
 
-    function updateDirection() {
+    function updateDirection(initial = false) {
       const direction = form.elements.direction.value;
-      form.elements.category.innerHTML = option('', 'Selecione uma opção') + categories[direction].map(label => option(label, label)).join('');
+      const category = initial ? original?.category : form.elements.category.value;
+      form.elements.category.innerHTML = option('', 'Selecione uma opção') + categories[direction].map(label => option(label, label, category)).join('');
       form.querySelector('[data-category-label]').textContent = direction === 'receber' ? 'Serviço' : 'Categoria';
       form.querySelector('[data-party-label]').textContent = direction === 'receber' ? 'Cliente ou empresa' : 'Fornecedor';
       form.querySelector('[data-client-field]').hidden = direction !== 'receber';
       if (direction !== 'receber') {
         form.elements.clientId.value = '';
-        form.elements.party.value = '';
+        if (!initial) form.elements.party.value = '';
       }
-      updateProcessList(scope.serviceId);
+      updateProcessList(initial ? (original ? original.serviceId : scope.serviceId) : '', !initial || !original);
     }
 
-    form.elements.direction.addEventListener('change', updateDirection);
+    form.elements.direction.addEventListener('change', () => updateDirection());
     form.elements.clientId.addEventListener('change', () => updateProcessList(''));
-    updateDirection();
+    updateDirection(true);
+    dialog.showModal();
+  }
+
+  function openCancellation(title) {
+    const requestId = requestToken();
+    const { dialog, body } = openDialog('Cancelar lançamento');
+    reviewForm(body, {
+      confirmLabel: 'Confirmar cancelamento',
+      fields: `<div class="fin-dialog-summary"><strong>${e(title.description)}</strong><span>${e(title.party)} · ${money(title.amount)}</span></div>
+        <div class="fin-form-grid"><label class="fin-wide">Motivo do cancelamento<textarea name="reason" maxlength="250" rows="3" required autofocus></textarea></label></div>`,
+      review(fields) {
+        const current = titleForCorrection(currentState().finance, title.id);
+        const reason = fields.reason.trim();
+        if (!reason) throw new Error('Informe o motivo do cancelamento.');
+        return { values: { reason, author: ctx.actor, requestId },
+          summary: [['Lançamento', current.id], ['Descrição', current.description], ['Valor', money(current.amount)], ['Motivo', reason],
+            ['Efeito', 'O lançamento sairá da carteira em aberto e ficará no histórico.']] };
+      },
+      submit: values => commit('Lançamento cancelado. O histórico foi preservado.', next => correctTitle(next, title.id, values)),
+    });
     dialog.showModal();
   }
 
@@ -500,6 +602,9 @@ export function mountFinance(root, ctx) {
       confirmLabel: 'Confirmar estorno',
       fields: `<div class="fin-dialog-summary"><strong>${e(title.description)}</strong><span>Baixa de ${money(Math.abs(movement.amount))} em ${e(shortDate(movement.date))} · ${e(movement.id)}</span></div><div class="fin-form-grid"><label>Data do estorno<input type="date" name="date" value="${today}" min="${e(movement.date)}" max="${today}" required></label><label class="fin-wide">Motivo do estorno<textarea name="reason" placeholder="Descreva o que precisa ser corrigido" rows="3" maxlength="250" required autofocus></textarea></label></div>`,
       review(fields) {
+        if (currentState().finance.settlements.some(entry => entry.originalId === movement.id)) {
+          throw new Error('Esta baixa já foi estornada. Consulte o histórico atualizado.');
+        }
         const reason = fields.reason.trim();
         if (!reason) throw new Error('Informe o motivo do estorno.');
         return {
@@ -512,13 +617,17 @@ export function mountFinance(root, ctx) {
     dialog.showModal();
   }
 
-  function openDetails(id) {
-    const title = getTitle(finance, id, reference);
+  function openDetails(id, conflict = '') {
+    const data = currentState().finance;
+    const title = getTitle(data, id, reference);
     if (!title) return;
     const { dialog, body } = openDialog('Detalhes do lançamento');
     const permission = canWrite;
-    const accounts = Object.fromEntries(finance.accounts.map(account => [account.id, account.name]));
+    const accounts = Object.fromEntries(data.accounts.map(account => [account.id, account.name]));
     const reversed = new Set(title.movements.filter(entry => entry.kind === 'reversal').map(entry => entry.originalId));
+    const supersedes = data.audit.find(event => event.replacementTitleId === id && event.date <= reference);
+    const cancellation = title.cancellation;
+    const canCorrect = permission && !cancellation && title.settled === 0;
     body.innerHTML = `<div class="fin-dialog-summary"><strong>${e(title.party)}</strong><span>${e(title.description)}</span><div class="fin-badges">${titleStatus(title)}</div></div>
       <dl class="fin-review-list fin-detail-grid">
         <div><dt>Valor do título</dt><dd>${money(title.amount)}</dd></div><div><dt>Liquidado</dt><dd>${money(title.settled)}</dd></div><div><dt>Em aberto</dt><dd>${money(title.remaining)}</dd></div>
@@ -526,14 +635,24 @@ export function mountFinance(root, ctx) {
         ${title.competence ? `<div><dt>Competência</dt><dd>${e(title.competence)}</dd></div>` : ''}
         ${title.expectedDate ? `<div><dt>Previsão de baixa</dt><dd>${e(shortDate(title.expectedDate))}</dd></div>` : ''}
       </dl>
+      ${conflict ? `<p class="fin-conflict" role="status">${e(conflict)}</p>` : ''}
+      ${cancellation ? `<div class="fin-dialog-summary"><strong>${cancellation.replacementTitleId ? 'Lançamento substituído' : 'Lançamento cancelado'}</strong>
+        <span>${e(cancellation.date.split('-').reverse().join('/'))} · ${e(cancellation.author)}</span><span>Motivo: ${e(cancellation.reason)}</span>
+        ${cancellation.replacementTitleId ? `<button type="button" class="fin-text-button" data-related-title="${e(cancellation.replacementTitleId)}">Ver lançamento substituto · ${e(cancellation.replacementTitleId)}</button>` : ''}</div>` : ''}
+      ${supersedes ? `<button type="button" class="fin-text-button" data-related-title="${e(supersedes.titleId)}">Ver lançamento original · ${e(supersedes.titleId)}</button>` : ''}
       <h3>Histórico de baixas</h3>
       ${title.movements.length ? `<ul class="fin-history">${title.movements.map(entry => {
         const isReversal = entry.kind === 'reversal';
         const canReverse = permission && !isReversal && !reversed.has(entry.id) && !entry.reversed;
-        return `<li><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${canIssueReceipt(entry) ? receiptButton(entry.id) : ''}${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
+        return `<li><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${!entry.reversed && canIssueReceipt(entry) ? receiptButton(entry.id) : ''}${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
       }).join('')}</ul>` : '<p class="fin-muted">Nenhuma baixa registrada.</p>'}
       <p class="fin-error" role="alert" hidden></p>
-      <div class="fin-dialog-actions"><button type="button" class="button button-secondary" data-dismiss>Fechar</button>${permission && title.remaining > 0 ? `<button type="button" class="button button-primary" data-detail-pay>${title.direction === 'receber' ? 'Registrar recebimento' : 'Registrar pagamento'}</button>` : ''}</div>`;
+      ${permission && !cancellation && !canCorrect ? '<p class="fin-muted">Para corrigir ou cancelar este lançamento, estorne as baixas ativas no histórico acima.</p>' : ''}
+      <div class="fin-dialog-actions">
+        <button type="button" class="button button-secondary" data-dismiss>Fechar</button>
+        ${canCorrect ? '<button type="button" class="button button-secondary" data-correct-title>Corrigir lançamento</button><button type="button" class="fin-text-button fin-danger" data-cancel-title>Cancelar lançamento</button>' : ''}
+        ${permission && title.remaining > 0 ? `<button type="button" class="button button-primary" data-detail-pay>${title.direction === 'receber' ? 'Registrar recebimento' : 'Registrar pagamento'}</button>` : ''}
+      </div>`;
     body.querySelector('[data-dismiss]').addEventListener('click', () => dialog.close());
     body.querySelector('[data-detail-pay]')?.addEventListener('click', () => {
       dialog.close();
@@ -541,6 +660,18 @@ export function mountFinance(root, ctx) {
     });
     dialog.showModal();
     body.addEventListener('click', async event => {
+      const related = event.target.closest('[data-related-title]');
+      if (related) {
+        dialog.close();
+        openDetails(related.dataset.relatedTitle);
+        return;
+      }
+      if (event.target.closest('[data-correct-title], [data-cancel-title]')) {
+        dialog.close();
+        if (event.target.closest('[data-correct-title]')) openNewTitle(title);
+        else openCancellation(title);
+        return;
+      }
       const button = event.target.closest('[data-receipt], [data-reverse], [data-reconcile]');
       if (!button) return;
       const movement = title.movements.find(entry => entry.id === (button.dataset.receipt ?? button.dataset.reverse ?? button.dataset.reconcile));
@@ -562,8 +693,13 @@ export function mountFinance(root, ctx) {
         await commit('Baixa conferida no histórico.', next => reconcileSettlement(next, movement.id, { date: localDate(), author: ctx.actor, requestId: requestToken() }));
         dialog.close();
       } catch (error) {
-        feedback.textContent = error.message;
-        feedback.hidden = false;
+        if (error instanceof WorkspaceConflict && error.refreshed) {
+          dialog.close();
+          openDetails(id, 'Outra sessão atualizou o painel. Confira o histórico atualizado antes de conferir a baixa.');
+        } else {
+          feedback.textContent = error.message;
+          feedback.hidden = false;
+        }
       } finally {
         dialog.removeAttribute('aria-busy');
         controls.forEach(control => { control.disabled = false; });
@@ -580,6 +716,15 @@ export function mountFinance(root, ctx) {
     nav.querySelector('[aria-pressed="true"]')?.focus();
   });
   content.addEventListener('click', event => {
+    if (event.target.closest('[data-setup-account], [data-new-account]')) {
+      if (view !== 'accounts') {
+        view = 'accounts';
+        render();
+        nav.querySelector('[data-tab="accounts"]').focus();
+      }
+      openNewAccount();
+      return;
+    }
     const receipt = event.target.closest('[data-receipt]');
     const payment = event.target.closest('[data-pay]');
     const title = event.target.closest('[data-title]');
@@ -594,12 +739,16 @@ export function mountFinance(root, ctx) {
       openDetails(title.dataset.title);
     }
   });
-  root.querySelector('[data-new-title]')?.addEventListener('click', openNewTitle);
+  root.querySelector('[data-new-title]')?.addEventListener('click', () => openNewTitle());
   render();
   if (notice) root.querySelector('.fin-notice')?.focus({ preventScroll: true });
   if ((sourceFilters.create || sourceFilters.titleId) && !promptedRoutes.has(sourceFilters)) {
     promptedRoutes.add(sourceFilters);
-    if (sourceFilters.create) openNewTitle();
-    else openDetails(sourceFilters.titleId);
+    if (sourceFilters.create && finance.accounts.length) openNewTitle();
+    else if (sourceFilters.create && canWrite) {
+      view = 'accounts';
+      render();
+      openNewAccount();
+    } else openDetails(sourceFilters.titleId);
   }
 }

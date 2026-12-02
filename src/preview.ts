@@ -42,7 +42,9 @@ export function removePreviewRecord(state: DemoState, group: PreviewGroup, id: s
     finance: {
       ...finance, titles,
       settlements: finance.settlements.filter((movement: TitleReference) => titleIds.has(movement.titleId)),
-      audit: finance.audit.filter((event: TitleReference) => titleIds.has(event.titleId)),
+      audit: finance.audit.filter((event: TitleReference) => titleIds.has(event.titleId))
+        .map(event => event.replacementTitleId && !titleIds.has(event.replacementTitleId)
+          ? { ...event, replacementTitleId: undefined } : event),
     },
   };
 }
