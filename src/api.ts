@@ -21,7 +21,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, options: { method: 'POST' | 'PUT' | 'PATCH'; body?: unknown } | undefined = undefined): Promise<T> {
+export async function api<T>(path: string, options: { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } | undefined = undefined): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {

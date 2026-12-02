@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from psycopg import Connection
+from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
@@ -119,6 +120,11 @@ class UserUpdate(Input):
 class PasswordChange(Input):
     currentPassword: SubmittedPassword = Field(repr=False)
     newPassword: NewPassword = Field(repr=False)
+
+
+class EmailChange(Input):
+    currentPassword: SubmittedPassword = Field(repr=False)
+    email: AccountEmail
 
 
 class PublicUser(BaseModel):
@@ -428,36 +434,72 @@ def logout(request: Request, response: Response):
     response.delete_cookie(_cookie_name(request), path='/', secure=_secure_cookie(request), httponly=True, samesite='strict')
 
 
-@router.post('/api/auth/password', response_model=PublicUser, dependencies=[Depends(require_same_origin)])
-def change_password(
-    payload: PasswordChange,
-    request: Request,
-    response: Response,
-    user: Annotated[PublicUser, Depends(_get_session_user)],
-) -> PublicUser:
+def _verified_password_hash(request: Request, user: PublicUser, password: str) -> str:
     _rate_limit(request, user.email, 'password')
-    if payload.newPassword == payload.currentPassword:
-        raise HTTPException(status_code=422, detail='Escolha uma senha diferente da atual.')
     with connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
         current = cursor.execute(
             """
-            SELECT u.* FROM sl_user_account AS u JOIN sl_user_session AS s ON s.user_id = u.id
+            SELECT u.password_hash FROM sl_user_account AS u JOIN sl_user_session AS s ON s.user_id = u.id
             WHERE u.id = %s AND s.token_hash = %s AND s.expires_at > now() AND u.active
             """, (user.id, _session_hash(request)),
         ).fetchone()
-    if not current or not verify_password(payload.currentPassword, current['password_hash']):
+    if not current or not verify_password(password, current['password_hash']):
         raise HTTPException(status_code=422, detail='A senha atual está incorreta.')
+    return current['password_hash']
+
+
+def _rotate_session(connection: Connection, request: Request, user_id: UUID) -> str:
+    if not _hold_live_session(connection, request, user_id):
+        raise HTTPException(status_code=401, detail='Sua sessão mudou. Entre novamente.')
+    connection.execute('DELETE FROM sl_user_session WHERE user_id = %s', (user_id,))
+    return _issue_session(connection, user_id)
+
+
+@router.post('/api/auth/password', response_model=PublicUser, dependencies=[Depends(require_same_origin)])
+def change_password(
+    payload: PasswordChange, request: Request, response: Response,
+    user: Annotated[PublicUser, Depends(_get_session_user)],
+) -> PublicUser:
+    if payload.newPassword == payload.currentPassword:
+        raise HTTPException(status_code=422, detail='Escolha uma senha diferente da atual.')
+    previous_hash = _verified_password_hash(request, user, payload.currentPassword)
     encoded = hash_password(payload.newPassword)
     with connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(
             f'UPDATE sl_user_account SET password_hash = %s, must_change_password = false '
             f'WHERE id = %s AND active AND password_hash = %s RETURNING {_public_columns}',
-            (encoded, user.id, current['password_hash']),
+            (encoded, user.id, previous_hash),
         ).fetchone()
-        if not row or not _hold_live_session(connection, request, user.id):
+        if not row:
             raise HTTPException(status_code=401, detail='Sua sessão mudou. Entre novamente.')
-        connection.execute('DELETE FROM sl_user_session WHERE user_id = %s', (user.id,))
-        token = _issue_session(connection, user.id)
+        token = _rotate_session(connection, request, user.id)
+    _no_store(response)
+    _write_cookie(request, response, token)
+    return _public(row)
+
+
+@router.patch('/api/auth/email', response_model=PublicUser, dependencies=[Depends(require_same_origin)])
+def change_email(
+    payload: EmailChange, request: Request, response: Response,
+    user: Annotated[PublicUser, Depends(get_current_user)],
+) -> PublicUser:
+    if payload.email == user.email:
+        raise HTTPException(status_code=422, detail='Informe um e-mail diferente do atual.')
+    previous_hash = _verified_password_hash(request, user, payload.currentPassword)
+    # Trocar o salt invalida links de recuperação emitidos para o e-mail anterior.
+    encoded = hash_password(payload.currentPassword)
+    try:
+        with connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
+            row = cursor.execute(
+                f'UPDATE sl_user_account SET email = %s, password_hash = %s '
+                f'WHERE id = %s AND active AND NOT must_change_password AND password_hash = %s RETURNING {_public_columns}',
+                (payload.email, encoded, user.id, previous_hash),
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=401, detail='Sua sessão mudou. Entre novamente.')
+            token = _rotate_session(connection, request, user.id)
+    except UniqueViolation:
+        raise HTTPException(status_code=409, detail='Já existe uma conta com este e-mail.') from None
     _no_store(response)
     _write_cookie(request, response, token)
     return _public(row)
@@ -532,3 +574,18 @@ def update_user(
             connection.execute('DELETE FROM sl_user_session WHERE user_id = %s', (user_id,))
     _no_store(response)
     return _public(row)
+
+
+@router.delete('/api/users/{user_id}', status_code=204, dependencies=[Depends(require_same_origin)])
+def delete_user(
+    user_id: UUID, request: Request, response: Response,
+    admin: Annotated[PublicUser, Depends(require_admin)],
+) -> None:
+    if user_id == admin.id:
+        raise HTTPException(status_code=409, detail='Você não pode excluir a própria conta.')
+    with connect() as connection:
+        _admin_write_lock(connection, admin, request)
+        deleted = connection.execute('DELETE FROM sl_user_account WHERE id = %s RETURNING id', (user_id,)).fetchone()
+        if not deleted:
+            raise HTTPException(status_code=404, detail='Conta não encontrada.')
+    _no_store(response)

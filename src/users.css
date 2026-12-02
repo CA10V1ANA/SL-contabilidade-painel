@@ -20,6 +20,9 @@
 .access-password input { padding-inline-end: 48px; }
 .access-password-toggle { position: absolute; inset-block: 1px; inset-inline-end: 1px; min-height: 0; }
 .access-password-toggle[data-visible="true"]::after { content: ''; position: absolute; width: 20px; height: 2px; background: currentColor; transform: rotate(-45deg); }
+.access-delete-link { color: #9d2734; }
+.access-delete { background: #9d2734; color: #fff; }
+.access-delete:hover { background: #811f2b; }
 .access-error { color: #9d2734; background: #fdf0f2; border-radius: 7px; padding: 8px 10px; font-size: 13px; }
 .account-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 10px; }
 .account-details { display: grid; gap: 3px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }

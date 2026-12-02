@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FormEvent, RefObject } from 'react';
+import type { ComponentPropsWithoutRef, FormEvent, RefObject } from 'react';
 import { api, ApiError, roleLabels } from './api';
 import type { ManagedUser, Role, SessionUser } from './api';
 import { Icon } from './dashboard';
@@ -10,12 +10,26 @@ type UserForm = { name: string; email: string; role: Role; active: boolean; pass
 const blank: UserForm = { name: '', email: '', role: 'admin', active: true, password: '' };
 const accountLimit = 3;
 
+function PasswordEntry({ label, id, ...props }: ComponentPropsWithoutRef<'input'> & { label: string; id: string }) {
+  const [visible, setVisible] = useState(false);
+  return <div className="access-field">
+    <label htmlFor={id}>{label}</label>
+    <div className="access-password">
+      <input {...props} id={id} type={visible ? 'text' : 'password'} />
+      <button type="button" className="icon-button access-password-toggle" data-visible={visible}
+        aria-label={`${visible ? 'Ocultar' : 'Mostrar'} ${label.toLowerCase()}`} aria-controls={id}
+        onClick={() => setVisible((value) => !value)}><Icon name="eye" size={18} /></button>
+    </div>
+  </div>;
+}
+
 export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: () => void }) {
   const [users, setUsers] = useState<ManagedUser[] | null>(null);
   const [listError, setListError] = useState('');
   const [editing, setEditing] = useState<ManagedUser | null>(null);
   const [draft, setDraft] = useState<UserForm>(blank);
-  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [formError, setFormError] = useState('');
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
@@ -36,9 +50,29 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
   function open(existing?: ManagedUser) {
     setNotice('');
     setFormError('');
+    setFormOpen(true);
+    setConfirmingDelete(false);
     setEditing(existing ?? null);
     setDraft(existing ? { ...existing, password: '' } : blank);
     dialog.current?.showModal();
+  }
+
+  async function remove() {
+    if (!editing || pending) return;
+    setPending(true);
+    setFormError('');
+    try {
+      await api<void>(`/api/users/${encodeURIComponent(editing.id)}`, { method: 'DELETE' });
+      setUsers((previous) => (previous ?? []).filter((account) => account.id !== editing.id));
+      setNotice('Conta excluída.');
+      dialog.current?.close();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onExpired();
+      if (error instanceof ApiError && error.status === 404) void reload();
+      setFormError(error instanceof Error ? error.message : 'Não foi possível excluir a conta.');
+    } finally {
+      setPending(false);
+    }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -82,7 +116,7 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
       : <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Usuário</th><th>Perfil</th><th>Situação</th><th><span className="sr-only">Ações</span></th></tr></thead>
         <tbody>{sorted.map((account) => <tr key={account.id}>
-          <td><div className="user-cell"><strong>{account.name}{account.id === user.id && ' (você)'}</strong><small>{account.email}</small></div></td>
+          <td><div className="user-cell"><strong>{account.name}{account.id === user.id && ' (você)'}</strong><small>{account.id === user.id ? user.email : account.email}</small></div></td>
           <td>{roleLabels[account.role]}</td>
           <td><span className={`user-status${account.active ? ' user-active' : ''}`}>{account.active ? 'Ativo' : 'Desativado'}</span>
             {account.active && account.mustChangePassword && <small className="user-status-note">Troca de senha pendente</small>}</td>
@@ -90,12 +124,23 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
         </tr>)}</tbody>
       </table></div>}
     <dialog className="app-dialog" ref={dialog} aria-labelledby="user-form-heading" onCancel={(event) => { if (pending) event.preventDefault(); }}
-      onClose={() => { setDraft(blank); setPasswordVisible(false); }}>
+      onClose={() => { setDraft(blank); setEditing(null); setFormOpen(false); setConfirmingDelete(false); }}>
       <div className="dialog-heading">
-        <div><h2 id="user-form-heading">{editing ? 'Editar acesso' : 'Novo usuário'}</h2><p>{editing ? 'Altere o perfil, a situação ou a senha inicial.' : 'Defina uma senha temporária. O usuário escolherá uma própria no primeiro acesso.'}</p></div>
+        <div><h2 id="user-form-heading">{confirmingDelete ? 'Excluir conta' : editing ? 'Editar acesso' : 'Novo usuário'}</h2>
+          {confirmingDelete && editing ? <p>Excluir o acesso de <strong>{editing.name}</strong> ({editing.email})? Os registros do painel serão preservados.</p>
+            : <p>{editing ? 'Altere o perfil, a situação ou a senha inicial.' : 'Defina uma senha temporária. O usuário escolherá uma própria no primeiro acesso.'}</p>}</div>
         <button className="icon-button" aria-label="Fechar" disabled={pending} onClick={() => dialog.current?.close()}><Icon name="x" /></button>
       </div>
-      <form className="access-form" onSubmit={save}>
+      {confirmingDelete ? <>
+        {formError && <p className="access-error" role="alert">{formError}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="button button-secondary" disabled={pending} autoFocus
+            onClick={() => { setConfirmingDelete(false); setFormError(''); }}>Voltar</button>
+          <button type="button" className="button access-delete" disabled={pending} onClick={() => void remove()}>
+            {pending ? 'Excluindo…' : 'Confirmar exclusão'}
+          </button>
+        </div>
+      </> : formOpen && <form className="access-form" onSubmit={save}>
         <label>Nome<input required minLength={2} maxLength={100} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
         <label>E-mail<input type="email" readOnly={!!editing} required maxLength={254} value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} /></label>
         <div className="access-fields">
@@ -104,43 +149,35 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
           </select></div>
           {editing && <div className="access-field"><label htmlFor="user-active">Situação</label><select id="user-active" value={draft.active ? 'on' : 'off'} onChange={(event) => setDraft({ ...draft, active: event.target.value === 'on' })}><option value="on">Ativo</option><option value="off">Desativado</option></select></div>}
         </div>
-        <div className="access-field">
-          <label htmlFor="user-temporary-password">{editing ? 'Redefinir senha temporária (opcional)' : 'Senha temporária'}</label>
-          <div className="access-password">
-            <input id="user-temporary-password" type={passwordVisible ? 'text' : 'password'} required={!editing}
-              minLength={passwordMinLength} maxLength={passwordMaxLength * 2} autoComplete="new-password"
-              value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })}
-              aria-describedby="user-password-rules" />
-            <button type="button" className="icon-button access-password-toggle" data-visible={passwordVisible}
-              aria-label={passwordVisible ? 'Ocultar senha temporária' : 'Mostrar senha temporária'}
-              aria-controls="user-temporary-password" onClick={() => setPasswordVisible((visible) => !visible)}>
-              <Icon name="eye" size={18} />
-            </button>
-          </div>
-        </div>
+        <PasswordEntry id="user-temporary-password" label={editing ? 'Redefinir senha temporária (opcional)' : 'Senha temporária'} required={!editing}
+          minLength={passwordMinLength} maxLength={passwordMaxLength * 2} autoComplete="new-password"
+          value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })} aria-describedby="user-password-rules" />
         <PasswordRules id="user-password-rules" password={draft.password} />
         {formError && <p className="access-error" role="alert">{formError}</p>}
-        <div className="dialog-actions"><button type="button" className="button button-secondary" disabled={pending} onClick={() => dialog.current?.close()}>Cancelar</button>
+        <div className="dialog-actions">{editing && <button type="button" className="button button-secondary access-delete-link" disabled={pending}
+            onClick={() => { setConfirmingDelete(true); setFormError(''); }}>Excluir conta</button>}
+          <button type="button" className="button button-secondary" disabled={pending} onClick={() => dialog.current?.close()}>Cancelar</button>
           <button className="button button-primary" disabled={pending}>{pending ? 'Salvando…' : editing ? 'Salvar alterações' : 'Cadastrar usuário'}</button></div>
-      </form>
+      </form>}
     </dialog>
   </section>;
 }
 
-export function AccountDialog({ dialog, user, onLogout, onChangePassword }: {
+export function AccountDialog({ dialog, user, onLogout, onChangePassword, onChangeEmail }: {
   dialog: RefObject<HTMLDialogElement | null>;
   user: SessionUser;
   onLogout: () => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  onChangeEmail: (currentPassword: string, email: string) => Promise<void>;
 }) {
-  const [changing, setChanging] = useState(false);
+  const [changing, setChanging] = useState<'password' | 'email' | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
   const [newPassword, setNewPassword] = useState('');
 
   function reset() {
-    setChanging(false);
+    setChanging(null);
     setMessage('');
     setFailed(false);
     setNewPassword('');
@@ -152,7 +189,7 @@ export function AccountDialog({ dialog, user, onLogout, onChangePassword }: {
     setFailed(false);
     try {
       await action();
-      setChanging(false);
+      setChanging(null);
       setNewPassword('');
       setMessage(notice);
     } catch (error) {
@@ -168,6 +205,11 @@ export function AccountDialog({ dialog, user, onLogout, onChangePassword }: {
     if (pending) return;
     const form = new FormData(event.currentTarget);
     const current = String(form.get('current') ?? '');
+    if (changing === 'email') {
+      const email = String(form.get('email') ?? '').trim();
+      void accountAction(() => onChangeEmail(current, email), 'E-mail de acesso atualizado.');
+      return;
+    }
     const next = String(form.get('new') ?? '');
     const confirmation = String(form.get('confirm') ?? '');
     if (!passwordMeetsRules(next)) {
@@ -189,20 +231,25 @@ export function AccountDialog({ dialog, user, onLogout, onChangePassword }: {
       <button className="icon-button" aria-label="Fechar" disabled={pending} onClick={() => dialog.current?.close()}><Icon name="x" /></button>
     </div>
     <div className="account-details"><strong>{user.name}</strong><span>{user.email}</span><span>{roleLabels[user.role]}</span></div>
-    {changing ? <form className="access-form" onSubmit={change}>
-      <label>Senha atual<input name="current" type="password" required maxLength={passwordMaxLength * 2} autoComplete="current-password" /></label>
-      <label>Nova senha<input name="new" type="password" required minLength={passwordMinLength}
-        maxLength={passwordMaxLength * 2} autoComplete="new-password" aria-describedby="account-password-rules"
-        onChange={(event) => setNewPassword(event.target.value)} /></label>
-      <PasswordRules id="account-password-rules" password={newPassword} />
-      <label>Confirme a nova senha<input name="confirm" type="password" required minLength={passwordMinLength}
-        maxLength={passwordMaxLength * 2} autoComplete="new-password" /></label>
+    {changing ? <form key={changing} className="access-form" onSubmit={change}>
+      {changing === 'email' && <label>Novo e-mail<input name="email" type="email" required maxLength={254} autoComplete="email" /></label>}
+      <PasswordEntry id="account-current-password" label="Senha atual" name="current" required
+        maxLength={passwordMaxLength * 2} autoComplete="current-password" />
+      {changing === 'password' && <>
+        <PasswordEntry id="account-new-password" label="Nova senha" name="new" required minLength={passwordMinLength}
+          maxLength={passwordMaxLength * 2} autoComplete="new-password" aria-describedby="account-password-rules"
+          onChange={(event) => setNewPassword(event.target.value)} />
+        <PasswordRules id="account-password-rules" password={newPassword} />
+        <PasswordEntry id="account-confirm-password" label="Confirme a nova senha" name="confirm" required
+          minLength={passwordMinLength} maxLength={passwordMaxLength * 2} autoComplete="new-password" />
+      </>}
       <div className="dialog-actions">
         <button type="button" className="button button-secondary" disabled={pending} onClick={reset}>Cancelar</button>
-        <button className="button button-primary" disabled={pending}>{pending ? 'Salvando…' : 'Salvar senha'}</button>
+        <button className="button button-primary" disabled={pending}>{pending ? 'Salvando…' : changing === 'email' ? 'Salvar e-mail' : 'Salvar senha'}</button>
       </div>
     </form> : <div className="account-actions">
-      <button className="button button-secondary" disabled={pending} onClick={() => { reset(); setChanging(true); }}><Icon name="lock-keyhole" size={17} /> Alterar senha</button>
+      <button className="button button-secondary" disabled={pending} onClick={() => { reset(); setChanging('password'); }}><Icon name="lock-keyhole" size={17} /> Alterar senha</button>
+      <button className="button button-secondary" disabled={pending} onClick={() => { reset(); setChanging('email'); }}><Icon name="mail" size={17} /> Alterar e-mail</button>
       <button className="button button-secondary" disabled={pending} onClick={() => void accountAction(onLogout)}><Icon name="log-out" size={17} /> Sair</button>
     </div>}
     {message && <p className={failed ? 'account-message access-error' : 'account-message'} role={failed ? 'alert' : 'status'}>{message}</p>}

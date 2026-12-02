@@ -45,6 +45,8 @@ Para configurar a conta pelo navegador **em localhost**, inicie o FastAPI com `S
 
 Entre com a primeira conta e abra **Administração → Usuários e acessos** para cadastrar as demais pessoas. A senha temporária será trocada no primeiro acesso. O servidor limita a instalação a três contas, incluindo contas desativadas. A administração pode alterar perfis, desativar contas e redefinir senhas temporárias. Cada pessoa pode trocar a própria senha em **Minha conta**.
 
+Em **Minha conta**, o usuário também pode alterar o e-mail de acesso confirmando a senha atual. A mudança encerra as outras sessões e invalida links de recuperação anteriores. Em **Usuários e acessos**, um administrador pode excluir outra conta após confirmar. A exclusão encerra as sessões daquela conta, libera uma vaga e preserva os registros e históricos do painel.
+
 Senhas novas e temporárias devem ter de 12 a 128 caracteres e incluir uma maiúscula, uma minúscula, um número e um símbolo. As senhas existentes continuam válidas até serem alteradas.
 
 | Perfil | Acesso |

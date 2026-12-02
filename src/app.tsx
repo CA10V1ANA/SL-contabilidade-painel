@@ -133,6 +133,7 @@ type SessionActions = {
   onExpired: () => void;
   onLogout: () => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  onChangeEmail: (currentPassword: string, email: string) => Promise<void>;
 };
 
 type DashboardSession = SessionActions | { user: SessionUser; preview: PreviewStore; onLogout: () => Promise<void> };
@@ -328,7 +329,8 @@ function Dashboard(session: DashboardSession) {
         <button className="icon-button" aria-label="Fechar" onClick={() => accountDialog.current?.close()}><Icon name="x" /></button>
       </div>
       <button className="button button-secondary" onClick={() => void onLogout()}>Voltar à capa</button>
-    </dialog> : <AccountDialog dialog={accountDialog} user={user} onLogout={onLogout} onChangePassword={session.onChangePassword} />}
+    </dialog> : <AccountDialog dialog={accountDialog} user={user} onLogout={onLogout}
+      onChangePassword={session.onChangePassword} onChangeEmail={session.onChangeEmail} />}
   </div>;
 }
 
@@ -422,6 +424,10 @@ function App() {
     }));
   }
 
+  async function changeEmail(currentPassword: string, email: string) {
+    setUser(await api<SessionUser>('/api/auth/email', { method: 'PATCH', body: { currentPassword, email } }));
+  }
+
   async function requestRecovery(email: string) {
     await api('/api/auth/forgot-password', { method: 'POST', body: { email } });
   }
@@ -445,7 +451,8 @@ function App() {
     onForgotPassword={requestRecovery} sessionExpired={sessionExpired} onLogin={(email, password) => enter('login', { email, password })}
     canSetup={canSetup} onSetup={(name, email, password) => enter('setup', { name, email, password })} />;
   if (user.mustChangePassword) return <ChangePasswordScreen onChangePassword={changePassword} onLogout={logout} />;
-  return <Dashboard key={user.id} user={user} onExpired={onExpired} onLogout={logout} onChangePassword={changePassword} />;
+  return <Dashboard key={user.id} user={user} onExpired={onExpired} onLogout={logout}
+    onChangePassword={changePassword} onChangeEmail={changeEmail} />;
 }
 
 const previewUser: SessionUser = {
