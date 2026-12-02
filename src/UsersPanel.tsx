@@ -15,6 +15,7 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
   const [listError, setListError] = useState('');
   const [editing, setEditing] = useState<ManagedUser | null>(null);
   const [draft, setDraft] = useState<UserForm>(blank);
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [formError, setFormError] = useState('');
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
@@ -89,7 +90,7 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
         </tr>)}</tbody>
       </table></div>}
     <dialog className="app-dialog" ref={dialog} aria-labelledby="user-form-heading" onCancel={(event) => { if (pending) event.preventDefault(); }}
-      onClose={() => setDraft(blank)}>
+      onClose={() => { setDraft(blank); setPasswordVisible(false); }}>
       <div className="dialog-heading">
         <div><h2 id="user-form-heading">{editing ? 'Editar acesso' : 'Novo usuário'}</h2><p>{editing ? 'Altere o perfil, a situação ou a senha inicial.' : 'Defina uma senha temporária. O usuário escolherá uma própria no primeiro acesso.'}</p></div>
         <button className="icon-button" aria-label="Fechar" disabled={pending} onClick={() => dialog.current?.close()}><Icon name="x" /></button>
@@ -103,11 +104,20 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
           </select></div>
           {editing && <div className="access-field"><label htmlFor="user-active">Situação</label><select id="user-active" value={draft.active ? 'on' : 'off'} onChange={(event) => setDraft({ ...draft, active: event.target.value === 'on' })}><option value="on">Ativo</option><option value="off">Desativado</option></select></div>}
         </div>
-        <label>{editing ? 'Redefinir senha temporária (opcional)' : 'Senha temporária'}
-          <input type="password" required={!editing} minLength={passwordMinLength} maxLength={passwordMaxLength * 2}
-            autoComplete="new-password" value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })}
-            aria-describedby="user-password-rules" />
-        </label>
+        <div className="access-field">
+          <label htmlFor="user-temporary-password">{editing ? 'Redefinir senha temporária (opcional)' : 'Senha temporária'}</label>
+          <div className="access-password">
+            <input id="user-temporary-password" type={passwordVisible ? 'text' : 'password'} required={!editing}
+              minLength={passwordMinLength} maxLength={passwordMaxLength * 2} autoComplete="new-password"
+              value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })}
+              aria-describedby="user-password-rules" />
+            <button type="button" className="icon-button access-password-toggle" data-visible={passwordVisible}
+              aria-label={passwordVisible ? 'Ocultar senha temporária' : 'Mostrar senha temporária'}
+              aria-controls="user-temporary-password" onClick={() => setPasswordVisible((visible) => !visible)}>
+              <Icon name="eye" size={18} />
+            </button>
+          </div>
+        </div>
         <PasswordRules id="user-password-rules" password={draft.password} />
         {formError && <p className="access-error" role="alert">{formError}</p>}
         <div className="dialog-actions"><button type="button" className="button button-secondary" disabled={pending} onClick={() => dialog.current?.close()}>Cancelar</button>
