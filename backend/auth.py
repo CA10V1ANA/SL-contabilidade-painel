@@ -23,7 +23,7 @@ Role = Literal['admin', 'finance', 'operations', 'reader']
 router = APIRouter()
 _schema = Path(__file__).with_name('auth_schema.sql')
 _account_lock = 861308405
-_account_limit = 2
+_account_limit = 3
 _session_seconds = 8 * 60 * 60
 _rate_window_seconds = 15 * 60
 _password_slots = BoundedSemaphore(2)
@@ -491,7 +491,7 @@ def add_user(payload: NewUser, request: Request, response: Response, admin: Anno
         _admin_write_lock(connection, admin, request)
         account_count, = connection.execute('SELECT count(*) FROM sl_user_account').fetchone()
         if account_count >= _account_limit:
-            raise HTTPException(status_code=409, detail='O painel permite apenas duas contas de acesso.')
+            raise HTTPException(status_code=409, detail=f'O painel permite até {_account_limit} contas de acesso.')
         row = _create_user(connection, payload, payload.role, encoded, temporary=True)
     if not row:
         raise HTTPException(status_code=409, detail='Já existe uma conta com este e-mail.')

@@ -43,7 +43,7 @@ Em uma instalação nova, crie a conta inicial em um terminal interativo. O coma
 
 Para configurar a conta pelo navegador **em localhost**, inicie o FastAPI com `SL_ALLOW_LOCAL_SETUP=1` e selecione **Criar primeiro administrador** na tela de login. A configuração pelo navegador vem desativada e só fica disponível enquanto o banco estiver sem usuários.
 
-Entre com a primeira conta e abra **Administração → Usuários e acessos** para cadastrar o segundo proprietário. A senha temporária será trocada no primeiro acesso. O servidor limita a instalação a duas contas, incluindo contas desativadas. A administração pode alterar perfis, desativar contas e redefinir senhas temporárias. Cada pessoa pode trocar a própria senha em **Minha conta**.
+Entre com a primeira conta e abra **Administração → Usuários e acessos** para cadastrar as demais pessoas. A senha temporária será trocada no primeiro acesso. O servidor limita a instalação a três contas, incluindo contas desativadas. A administração pode alterar perfis, desativar contas e redefinir senhas temporárias. Cada pessoa pode trocar a própria senha em **Minha conta**.
 
 Senhas novas e temporárias devem ter de 12 a 128 caracteres e incluir uma maiúscula, uma minúscula, um número e um símbolo. As senhas existentes continuam válidas até serem alteradas.
 

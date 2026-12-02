@@ -1,6 +1,6 @@
 # Painel SL Contabilidade & Coworking
 
-Painel financeiro e operacional do escritório em React, TypeScript, FastAPI e PostgreSQL. A versão de produção exige login e permite duas contas individuais.
+Painel financeiro e operacional do escritório em React, TypeScript, FastAPI e PostgreSQL. A versão de produção exige login e permite até três contas individuais.
 
 ## Produção
 
