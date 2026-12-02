@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { escapeHtml as esc } from './shared.js';
 import { openServiceAgreement } from './business-documents.js';
+import { hasActiveTitle } from './finance.js';
 
 const stages = {
   new: 'Novo',
@@ -232,6 +233,17 @@ function normalize(value) {
   return String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-BR').trim().replace(/\s+/g, ' ');
 }
 
+function serviceWorkflow(service) {
+  if (service?.workflow) return service.workflow;
+  const standard = defaultServices.find(([id, name]) => service && (id === service.id || normalize(name) === normalize(service.name)));
+  if (standard?.[0] === 'opening') return 'opening';
+  return ['change', 'closure'].includes(standard?.[0]) ? 'protocol' : 'general';
+}
+
+function missingServices(services) {
+  return defaultServices.filter(([id, name]) => !services.some(service => service.id === id || normalize(service.name) === normalize(name)));
+}
+
 function companyLabel(client) {
   const initials = client.name.split(/\s+/).slice(0, 2).map(word => word[0]).join('');
   return '<div class="ops-company"><span class="ops-initials" aria-hidden="true">' + esc(initials) + '</span><span><strong>' +
@@ -256,8 +268,7 @@ function sectionHeading(title, subtitle, button = '') {
 }
 
 function hasTitle(ctx, filters) {
-  return ctx.state.finance?.titles?.some(title => title.clientId === filters.clientId &&
-    (!filters.serviceId || title.serviceId === filters.serviceId));
+  return hasActiveTitle(ctx.state.finance, filters);
 }
 
 function renderClient(area, ctx, client) {
@@ -342,7 +353,7 @@ function renderProcess(area, ctx, process) {
     '<div class="ops-current">' + stageBadge(process.status) + action('Ver ficha da empresa', 'client-detail', process.clientId) + '</div>' +
     details([['Serviço', type?.name], ['Responsável', process.owner], ['Próxima ação', process.nextAction], ['Prazo', displayDate(process.dueDate)]]) + '</section>' +
     '<div class="ops-columns"><section class="panel ops-panel">' +
-    sectionHeading('Checklist de pendências', 'Acompanhe a situação de cada item.', process.typeId === 'opening' ? action('Adicionar sócio', 'new-partner', process.id) : '') +
+    sectionHeading('Checklist de pendências', 'Acompanhe a situação de cada item.', serviceWorkflow(type) === 'opening' ? action('Adicionar sócio', 'new-partner', process.id) : '') +
     (checklist ? '<ul class="ops-related">' + checklist + '</ul>' : '<p class="ops-empty">Este atendimento ainda não tem itens de checklist.</p>') +
     '</section>' + (ctx.canAccessFinance === false ? '' : '<section class="panel ops-panel">' +
     sectionHeading('Cobranças vinculadas', 'Veja os honorários deste atendimento.') +
@@ -363,11 +374,15 @@ function renderServices(area, ctx) {
   }
 
   const catalog = ctx.filters?.view === 'catalogo';
+  const canImport = catalog && ctx.canEdit !== false && missingServices(services).length > 0;
   area.innerHTML = '<div class="ops-tabs" aria-label="Visões de serviços"><button type="button" data-action="back-services"' +
     (!catalog ? ' aria-current="page"' : '') + '>Atendimentos</button><button type="button" data-action="catalog"' +
     (catalog ? ' aria-current="page"' : '') + '>Catálogo de serviços</button></div><section class="panel ops-panel">' +
-    (catalog ? sectionHeading('Catálogo de serviços', 'Tipos de atendimento que a equipe pode selecionar.', action('Novo serviço', 'new-service', '', true)) :
-      sectionHeading('Atendimentos', 'Acompanhe as etapas, responsáveis e prazos dos serviços.', action('Novo atendimento', 'new-process', '', true))) +
+    (catalog ? sectionHeading('Catálogo de serviços', 'Tipos de atendimento que a equipe pode selecionar.', action('Novo serviço', 'new-service', '', !canImport || services.length > 0)) :
+      sectionHeading('Atendimentos', services.length ? 'Acompanhe as etapas, responsáveis e prazos dos serviços.' : 'Configure o catálogo para iniciar o primeiro atendimento.',
+        services.length ? action('Novo atendimento', 'new-process', '', true) : action('Abrir catálogo', 'catalog', '', true))) +
+    (canImport ? '<section class="ops-billing"><div><h3>Catálogo inicial da SL</h3><p>Adicione os serviços que faltam, incluindo a abertura de empresa com checklist.</p></div>' +
+      action('Carregar catálogo inicial', 'load-catalog', '', !services.length) + '</section>' : '') +
     '<div class="ops-toolbar">' + searchBox(catalog ? 'Buscar serviço' : 'Buscar atendimento', catalog ? 'Buscar serviço ou categoria' : 'Buscar atendimento, empresa ou responsável') +
     (catalog ? '' : '<select aria-label="Etapa do atendimento" data-status><option value="">Todas as etapas</option>' +
       Object.entries(stages).map(([value, label]) => '<option value="' + value + '">' + label + '</option>').join('') + '</select>') +
@@ -445,6 +460,12 @@ export function operationAudit(operations) {
 async function editOperations(ctx, update) {
   const setState = ctx.updateState || ctx.commit;
   await setState(state => ({ ...state, operations: update(state.operations) }));
+}
+
+function requireCurrent(record, original) {
+  if (!record || (record.history?.length ?? 0) !== (original.history?.length ?? 0)) {
+    throw new Error('Este registro também mudou em outra sessão. Copie o que precisar deste rascunho e reabra a edição para conferir o registro atualizado.');
+  }
 }
 
 function userAudit(ctx, description, details = '') {
@@ -559,7 +580,7 @@ function editAgreement(ctx, client) {
       let registered;
       await editOperations(ctx, current => {
         const existing = current.clients.find(entry => entry.id === client.id);
-        if (!existing) throw new Error('O cadastro desta empresa está indisponível.');
+        requireCurrent(existing, client);
         const history = [...(existing.history || []), userAudit(ctx, 'Contrato solicitado')];
         registered = { ...existing, ...representative, history };
         return { ...current, clients: current.clients.map(entry => entry.id === client.id ? registered : entry) };
@@ -617,7 +638,7 @@ function editClient(ctx, client) {
             (cnpj && normalizedDocument(entry.cnpj) === cnpj)));
         if (duplicate) throw new Error('Já existe um cadastro para ' + duplicate.name + '.');
         const previous = current.clients.find(entry => entry.id === id);
-        if (client && !previous) throw new Error('O cadastro desta empresa está indisponível.');
+        if (client) requireCurrent(previous, client);
         if (values.billingCompanyId !== previous?.billingCompanyId) validateBillingCompany(current.clients, id, values.billingCompanyId);
         const history = [...(previous?.history || []), userAudit(ctx, client ? 'Cadastro atualizado' : 'Cadastro criado')];
         if (!client) history.push(userAudit(ctx, 'Contrato solicitado'));
@@ -640,6 +661,10 @@ async function updateProcessValues(ctx, process, stored) {
 
 function editProcess(ctx, process, clientId) {
   const { clients, services } = ctx.state.operations;
+  if (!services.length) {
+    ctx.navigate('servicos', { view: 'catalogo' });
+    return;
+  }
   if (!clients.length) {
     editClient(ctx);
     return;
@@ -667,13 +692,20 @@ function editProcess(ctx, process, clientId) {
       const event = process?.status !== values.status
         ? 'Etapa atualizada para ' + stages[values.status].toLocaleLowerCase('pt-BR')
         : 'Atendimento atualizado';
-      await updateProcessValues(ctx, process, entry => ({
-        ...entry, id, typeId, clientId: process?.clientId || values.clientId, title: values.title, owner: values.owner,
-        dueDate: values.dueDate, nextAction: values.nextAction, status: values.status,
-        cancelReason: cancellation,
-        checklist: entry?.checklist || (typeId === 'opening' ? openingChecklist() : []),
-        history: [...(entry?.history || []), userAudit(ctx, process ? event : 'Atendimento iniciado', cancellation)],
-      }));
+      await updateProcessValues(ctx, process, entry => {
+        if (process) requireCurrent(entry, process);
+        const workflow = serviceWorkflow((ctx.getState?.() ?? ctx.state).operations.services.find(service => service.id === typeId));
+        if (values.status === 'filed' && workflow === 'general' && process?.status !== 'filed') {
+          throw new Error('O serviço já não oferece a etapa de protocolo. Selecione outra etapa.');
+        }
+        return {
+          ...entry, id, typeId, clientId: process?.clientId || values.clientId, title: values.title, owner: values.owner,
+          dueDate: values.dueDate, nextAction: values.nextAction, status: values.status,
+          cancelReason: cancellation,
+          checklist: entry?.checklist || (workflow === 'opening' ? openingChecklist() : []),
+          history: [...(entry?.history || []), userAudit(ctx, process ? event : 'Atendimento iniciado', cancellation)],
+        };
+      });
       ctx.navigate('servicos', { processId: id });
     }, form => {
       const status = form.elements.status;
@@ -682,7 +714,7 @@ function editProcess(ctx, process, clientId) {
       const update = () => {
         const typeId = process?.typeId || type.value;
         const filed = status.querySelector('[value="filed"]');
-        filed.disabled = !['opening', 'change', 'closure'].includes(typeId);
+        filed.disabled = serviceWorkflow(services.find(service => service.id === typeId)) === 'general' && process?.status !== 'filed';
         if (filed.disabled && status.value === 'filed') status.value = 'review';
         reason.required = status.value === 'cancelled';
         reason.closest('label').hidden = !reason.required;
@@ -705,9 +737,11 @@ function editChecklistItem(ctx, process, item) {
       if (values.status === item.status && (!needsReason || values.reason === item.reason)) return;
       const reason = needsReason ? values.reason : '';
       await updateProcessValues(ctx, process, entry => ({
-        ...entry, checklist: entry.checklist.map(current => current.id === item.id
-          ? { ...current, status: values.status, reason, history: [...current.history, userAudit(ctx, checklistStages[values.status], reason)] }
-          : current),
+        ...entry, checklist: entry.checklist.map(current => {
+          if (current.id !== item.id) return current;
+          requireCurrent(current, item);
+          return { ...current, status: values.status, reason, history: [...current.history, userAudit(ctx, checklistStages[values.status], reason)] };
+        }),
       }));
     }, form => {
       const status = form.elements.status;
@@ -722,14 +756,16 @@ function editChecklistItem(ctx, process, item) {
 }
 
 function addPartner(ctx, process) {
-  if (process?.typeId !== 'opening') return;
+  if (!process || serviceWorkflow(ctx.state.operations.services.find(service => service.id === process.typeId)) !== 'opening') return;
   openForm('Adicionar sócio', 'Crie um item para acompanhar os documentos deste sócio.',
     stringField('name', 'Nome do sócio', '', { required: true, wide: true }), 'Adicionar ao checklist', async values => {
       if (!values.name) return 'Informe o nome do sócio.';
       const title = 'Documentos pessoais · ' + values.name;
-      if (process.checklist.some(item => normalize(item.title) === normalize(title))) return 'O sócio já tem um item no checklist.';
       const registered = { id: registerId(), title, status: 'requested', history: [userAudit(ctx, 'Item solicitado')] };
-      await updateProcessValues(ctx, process, entry => ({ ...entry, checklist: [...entry.checklist, registered] }));
+      await updateProcessValues(ctx, process, entry => {
+        if (entry.checklist.some(item => normalize(item.title) === normalize(title))) throw new Error('O sócio já tem um item no checklist.');
+        return { ...entry, checklist: [...entry.checklist, registered] };
+      });
     });
 }
 
@@ -737,19 +773,34 @@ function editService(ctx, service) {
   openForm(service ? 'Editar serviço' : 'Novo serviço', 'Os atendimentos cadastrados continuam vinculados ao serviço.',
     stringField('name', 'Nome do serviço', service?.name, { required: true, wide: true }) +
     stringField('family', 'Categoria', service?.family, { required: true, wide: true }) +
-    stringField('description', 'Descrição', service?.description, { maxlength: 250, wide: true }),
+    stringField('description', 'Descrição', service?.description, { maxlength: 250, wide: true }) +
+    selectField('workflow', 'Fluxo de atendimento', [['general', 'Acompanhamento geral'], ['opening', 'Abertura com checklist e protocolo'],
+      ['protocol', 'Acompanhamento com protocolo']], service ? serviceWorkflow(service) : 'general', { wide: true }),
     'Salvar serviço', async values => {
       if (!values.name || !values.family) return 'Informe o nome e a categoria.';
-      if (ctx.state.operations.services.some(entry => entry.id !== service?.id && normalize(entry.name) === normalize(values.name))) {
-        return 'Já existe um serviço com esse nome.';
-      }
       const id = service?.id || registerId();
-      const history = [...(service?.history || []), userAudit(ctx, service ? 'Serviço atualizado' : 'Serviço cadastrado')];
-      const updated = { ...values, id, history };
-      await editOperations(ctx, current => ({ ...current, services: service
-        ? current.services.map(entry => entry.id === id ? updated : entry)
-        : [...current.services, updated],
-      }));
+      await editOperations(ctx, current => {
+        const existing = current.services.find(entry => entry.id === id);
+        if (service) requireCurrent(existing, service);
+        if (current.services.some(entry => entry.id !== id && normalize(entry.name) === normalize(values.name))) {
+          throw new Error('Já existe um serviço com esse nome.');
+        }
+        const history = [...(existing?.history || []), userAudit(ctx, service ? 'Serviço atualizado' : 'Serviço cadastrado')];
+        const updated = { ...existing, ...values, id, history };
+        return { ...current, services: service ? current.services.map(entry => entry.id === id ? updated : entry) : [...current.services, updated] };
+      });
+    });
+}
+
+function loadInitialCatalog(ctx) {
+  openForm('Carregar catálogo inicial', 'Os serviços que já estão cadastrados serão mantidos. Só serão adicionados os serviços que faltam.', '',
+    'Adicionar serviços', async () => {
+      await editOperations(ctx, current => {
+        const additions = missingServices(current.services).map(([id, name, family, description]) => ({
+          id, name, family, description, workflow: serviceWorkflow({ id, name }), history: [userAudit(ctx, 'Serviço do catálogo inicial cadastrado')],
+        }));
+        return { ...current, services: [...current.services, ...additions] };
+      });
     });
 }
 
@@ -779,7 +830,7 @@ async function toggleTask(ctx, id) {
 
 const writeActions = new Set([
   'new-client', 'edit-client', 'client-agreement', 'new-process', 'edit-process', 'edit-item',
-  'new-partner', 'new-service', 'edit-service', 'new-task', 'toggle-task',
+  'new-partner', 'new-service', 'edit-service', 'load-catalog', 'new-task', 'toggle-task',
 ]);
 
 async function handleAction(area, ctx, button) {
@@ -812,6 +863,7 @@ async function handleAction(area, ctx, button) {
     case 'edit-item': editChecklistItem(ctx, process, process?.checklist.find(item => item.id === id)); break;
     case 'new-partner': addPartner(ctx, process); break;
     case 'new-service': editService(ctx); break;
+    case 'load-catalog': loadInitialCatalog(ctx); break;
     case 'edit-service': editService(ctx, services.find(entry => entry.id === id)); break;
     case 'new-task': addTask(ctx); break;
     case 'toggle-task': await toggleTask(ctx, id); break;
@@ -826,6 +878,7 @@ export function renderOperations(page, ctx) {
   area.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
     if (!button || !area.contains(button)) return;
+    const container = area.parentElement;
     area.querySelector('[data-action-error]')?.remove();
     const changesTask = button.dataset.action === 'toggle-task';
     if (changesTask) button.disabled = true;
@@ -837,7 +890,8 @@ export function renderOperations(page, ctx) {
       error.setAttribute('role', 'alert');
       error.dataset.actionError = '';
       error.textContent = problem instanceof Error && problem.message ? problem.message : 'Não foi possível atualizar. Tente novamente.';
-      area.prepend(error);
+      const currentArea = container?.isConnected ? container.querySelector('.ops-view') : null;
+      currentArea?.prepend(error);
     } finally {
       if (changesTask) button.disabled = false;
     }

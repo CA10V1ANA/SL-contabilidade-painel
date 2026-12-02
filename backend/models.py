@@ -89,6 +89,10 @@ class ChecklistItem(OperationRecord):
     status: Literal['requested', 'received', 'review', 'approved', 'returned', 'notApplicable']
 
 
+class Service(OperationRecord):
+    workflow: Literal['general', 'opening', 'protocol'] | None = None
+
+
 class Process(OperationRecord):
     clientId: RecordId
     typeId: RecordId
@@ -112,7 +116,7 @@ class Finance(BaseModel):
 class Operations(BaseModel):
     model_config = ConfigDict(extra='forbid')
     clients: Annotated[list[OperationRecord], Field(max_length=MaxList)]
-    services: Annotated[list[OperationRecord], Field(max_length=MaxList)]
+    services: Annotated[list[Service], Field(max_length=MaxList)]
     processes: Annotated[list[Process], Field(max_length=MaxList)]
     tasks: Annotated[list[Task], Field(max_length=MaxList)]
 
