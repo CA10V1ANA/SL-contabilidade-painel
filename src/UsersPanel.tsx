@@ -7,7 +7,7 @@ import { PasswordRules, passwordMaxLength, passwordMeetsRules, passwordMinLength
 import './users.css';
 
 type UserForm = { name: string; email: string; role: Role; active: boolean; password: string };
-const blank: UserForm = { name: '', email: '', role: 'operations', active: true, password: '' };
+const blank: UserForm = { name: '', email: '', role: 'admin', active: true, password: '' };
 
 export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: () => void }) {
   const [users, setUsers] = useState<ManagedUser[] | null>(null);
@@ -71,8 +71,8 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
   const sorted = [...(users ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   return <section className="panel users-panel" aria-labelledby="users-heading">
     <div className="panel-heading">
-      <div><h2 id="users-heading">Usuários e acessos</h2><p>Gerencie as contas individuais e os perfis da equipe.</p></div>
-      <button className="button button-primary" onClick={() => open()}><Icon name="plus" size={18} /> Novo usuário</button>
+      <div><h2 id="users-heading">Usuários e acessos</h2><p>Gerencie as duas contas individuais dos proprietários.</p></div>
+      {users && users.length < 2 && <button className="button button-primary" onClick={() => open()}><Icon name="plus" size={18} /> Novo usuário</button>}
     </div>
     <p className="users-notice" role="status">{notice}</p>
     {listError ? <div className="empty users-retry"><p role="alert">{listError}</p><button className="button button-secondary" onClick={() => void reload()}>Tentar novamente</button></div>

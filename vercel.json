@@ -1,5 +1,4 @@
 {
-  "framework": "vite",
-  "buildCommand": "npm run build:demo",
-  "outputDirectory": "dist-demo"
+  "framework": "fastapi",
+  "buildCommand": "npm ci && npm run build"
 }

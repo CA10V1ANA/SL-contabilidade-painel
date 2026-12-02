@@ -1,0 +1,44 @@
+import argparse
+import sys
+from getpass import getpass
+
+from pydantic import ValidationError
+
+from .auth import AdminPasswordReset, Identity, InitialSetupClosed, create_first_admin, reset_admin_password
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Gerencie as credenciais administrativas do painel SL.')
+    commands = parser.add_subparsers(dest='command', required=True)
+    admin = commands.add_parser('create-admin', help='Crie a primeira conta do painel.')
+    admin.add_argument('--name', required=True)
+    admin.add_argument('--email', required=True)
+    recovery = commands.add_parser('reset-password', help='Redefina a senha de um administrador ativo.')
+    recovery.add_argument('--email', required=True)
+    args = parser.parse_args()
+
+    if not sys.stdin.isatty():
+        parser.exit(2, 'Execute este comando em um terminal interativo para digitar a senha com segurança.\n')
+    print('Use de 12 a 128 caracteres, com maiúscula, minúscula, número e símbolo.')
+    password = getpass('Nova senha: ')
+    if password != getpass('Confirme a senha: '):
+        parser.exit(2, 'As senhas não coincidem.\n')
+    try:
+        if args.command == 'reset-password':
+            recovery_data = AdminPasswordReset(email=args.email, password=password)
+            if not reset_admin_password(recovery_data):
+                parser.exit(2, 'Não foi encontrado um administrador ativo com esse e-mail.\n')
+            print(f'Senha atualizada para {recovery_data.email}. Sessões anteriores encerradas.')
+            return
+        identity = Identity(name=args.name, email=args.email, password=password)
+        user, _ = create_first_admin(identity)
+    except ValidationError as error:
+        message = error.errors(include_input=False, include_url=False)[0]['msg'].removeprefix('Value error, ')
+        parser.exit(2, f'{message}\n')
+    except InitialSetupClosed:
+        parser.exit(2, 'A conta inicial já existe. Use a administração do painel para criar outras contas.\n')
+    print(f'Conta administrativa criada para {user.email}.')
+
+
+if __name__ == '__main__':
+    main()
