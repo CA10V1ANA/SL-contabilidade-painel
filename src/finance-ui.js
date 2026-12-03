@@ -437,7 +437,7 @@ export function mountFinance(root, ctx) {
     if (!canIssueReceipt(settlement)) return;
     const process = processes.find(item => item.id === title.serviceId);
     const serviceName = operations?.services?.find(item => item.id === process?.typeId)?.name;
-    openSettlementReceipt({ title, settlement, serviceName, isPreview: ctx.isPreview });
+    openSettlementReceipt({ title, settlement, serviceName, isPreview: ctx.isPreview, signal: ctx.dialogSession.signal });
   }
 
   function openNewAccount() {

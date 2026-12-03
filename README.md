@@ -1,6 +1,6 @@
 # Painel SL Contabilidade & Coworking
 
-Painel financeiro e operacional do escritório em React, TypeScript, FastAPI e PostgreSQL. A versão de produção exige login e permite até três contas individuais.
+Painel financeiro e operacional do escritório em React, TypeScript, FastAPI e PostgreSQL. A versão de produção exige login, permite até três contas individuais e exige autenticação em dois fatores do perfil Administrador. A recuperação de acesso é feita com o responsável pelo painel.
 
 ## Produção
 
@@ -25,4 +25,4 @@ Clique em **Entrar na demonstração** e use os formulários do Financeiro, Clie
 - Na ficha da empresa atendida, selecione a **Empresa que centraliza o pagamento mensal** e registre a justificativa. As mensalidades agrupadas podem ser lançadas na empresa pagadora. Serviços avulsos continuam podendo ter lançamentos próprios.
 - Na prévia do recibo, use **Imprimir ou salvar PDF**. Os documentos da demonstração são identificados como fictícios.
 
-Na compilação integrada, `VITE_SL_DOCUMENT_LEGAL_NAME` e `VITE_SL_DOCUMENT_CNPJ` permitem preencher a identificação do escritório nos recibos. Para gerar contratos, o painel solicita o CPF do representante da SL uma vez por aba e usa esse dado somente para gerar o PDF. As cláusulas, os honorários e as datas seguem o modelo fornecido pela SL.
+Na compilação integrada, `VITE_SL_DOCUMENT_LEGAL_NAME` e `VITE_SL_DOCUMENT_CNPJ` preenchem a identificação pública do escritório nos recibos. Esses valores entram no código entregue ao navegador. Os dados da SL usados nos contratos são configurados no servidor conforme o [guia do backend](backend/README.md). O painel solicita o CPF do representante da SL uma vez por sessão nesta aba e usa esse dado para gerar o PDF. As cláusulas, os honorários e as datas seguem o modelo fornecido pela SL.

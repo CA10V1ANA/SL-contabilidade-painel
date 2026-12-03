@@ -21,7 +21,7 @@ process.stdout.write(JSON.stringify({
 """
 
 
-def main():
+def generate_snapshot():
     try:
         generated = subprocess.run(
             ['node', '--input-type=module', '-e', GENERATOR],
@@ -29,8 +29,12 @@ def main():
         )
     except (FileNotFoundError, subprocess.SubprocessError) as problem:
         raise SystemExit('Não foi possível gerar a demonstração. Confira a instalação do Node.js.') from problem
+    return json.loads(generated.stdout)
+
+
+def main():
     try:
-        seed_empty_snapshot(json.loads(generated.stdout))
+        seed_empty_snapshot(generate_snapshot())
     except RevisionConflict:
         raise SystemExit('O painel já tem dados cadastrados. Nenhum registro foi substituído.')
     print('Dados fictícios carregados no painel.')

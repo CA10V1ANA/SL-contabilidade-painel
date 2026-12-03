@@ -1,6 +1,5 @@
 import { icon } from './icons.js';
-import { escapeHtml as esc } from './shared.js';
-import { openServiceAgreement } from './business-documents.js';
+import { escapeHtml as esc, showSessionDialog } from './shared.js';
 import { hasActiveTitle } from './finance.js';
 import { activeProcesses, agendaRows } from './agenda.js';
 
@@ -480,9 +479,10 @@ function userAudit(ctx, description, details = '') {
   return audit(description, details, ctx.actor);
 }
 
-function stringField(name, title, value = '', { type = 'text', required = false, maxlength = 150, wide = false } = {}) {
+function stringField(name, title, value = '', { type = 'text', required = false, maxlength = 150, wide = false, privateField = false } = {}) {
   return '<label class="' + (wide ? 'ops-wide' : '') + '"><span>' + esc(title) + '</span><input name="' + name +
-    '" type="' + type + '" value="' + esc(value) + '" maxlength="' + maxlength + '"' + (required ? ' required' : '') + '></label>';
+    '" type="' + type + '" value="' + esc(value) + '" maxlength="' + maxlength + '"' + (required ? ' required' : '') +
+    (privateField ? ' autocomplete="off"' : '') + '></label>';
 }
 
 function selectField(name, title, options, value = '', { required = false, wide = false } = {}) {
@@ -500,7 +500,7 @@ function reasonField(title = 'Motivo ou justificativa', value = '') {
   return textAreaField('reason', title, value);
 }
 
-function openForm(title, subtitle, fields, submit, onSubmit, configure) {
+function openForm(ctx, title, subtitle, fields, submit, onSubmit, configure) {
   const dialog = document.createElement('dialog');
   dialog.className = 'ops-dialog';
   dialog.setAttribute('aria-label', title);
@@ -510,8 +510,6 @@ function openForm(title, subtitle, fields, submit, onSubmit, configure) {
     '<p class="ops-error" role="alert" hidden></p><footer class="ops-dialog-actions">' +
     '<button type="button" class="button button-secondary" data-close>Cancelar</button>' +
     '<button class="button button-primary" type="submit">' + esc(submit) + '</button></footer></form>';
-  document.body.append(dialog);
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
   const closeButtons = dialog.querySelectorAll('[data-close]');
   closeButtons.forEach(button => button.addEventListener('click', () => dialog.close()));
   const form = dialog.querySelector('form');
@@ -537,6 +535,7 @@ function openForm(title, subtitle, fields, submit, onSubmit, configure) {
       submitButton.disabled = false;
       closeButtons.forEach(button => { button.disabled = false; });
     }
+    if (!dialog.open) return;
     if (typeof result === 'string' && result) {
       error.textContent = result;
       error.hidden = false;
@@ -545,8 +544,7 @@ function openForm(title, subtitle, fields, submit, onSubmit, configure) {
       if (typeof result === 'function') result();
     }
   });
-  dialog.showModal();
-  form.querySelector('input, select, textarea')?.focus();
+  if (showSessionDialog(dialog, ctx.dialogSession.signal)) form.querySelector('input, select, textarea')?.focus();
 }
 
 function registerId() {
@@ -558,16 +556,15 @@ function normalizedDocument(value) {
   return String(value ?? '').replace(/[^a-z0-9]/gi, '').toUpperCase();
 }
 
-let agreementIssuerCpf = '';
-
 function representativeFields(client) {
   return stringField('legalRepresentativeName', 'Nome do representante legal', client?.legalRepresentativeName) +
-    stringField('legalRepresentativeCpf', 'CPF do representante legal', client?.legalRepresentativeCpf, { maxlength: 14 });
+    stringField('legalRepresentativeCpf', 'CPF do representante legal', client?.legalRepresentativeCpf, { maxlength: 14, privateField: true });
 }
 
 function issuerCpfField(ctx) {
-  if (ctx.isPreview || agreementIssuerCpf) return '';
-  return stringField('issuerCpf', 'CPF do representante da SL (uma vez por aba)', '', { required: true, maxlength: 14, wide: true });
+  if (ctx.isPreview || ctx.dialogSession.issuerCpf) return '';
+  return stringField('issuerCpf', 'CPF do representante da SL (uma vez por sessão)', '',
+    { required: true, maxlength: 14, wide: true, privateField: true });
 }
 
 function validOptionalCpf(value) {
@@ -575,13 +572,17 @@ function validOptionalCpf(value) {
 }
 
 function agreementPreview(ctx, client, issuerCpf) {
-  if (issuerCpf) agreementIssuerCpf = issuerCpf;
-  return () => openServiceAgreement({ client, issuerCpf: agreementIssuerCpf, isPreview: ctx.isPreview });
+  return () => {
+    const session = ctx.dialogSession;
+    if (!session.signal || session.signal.aborted) return;
+    if (issuerCpf) session.issuerCpf = issuerCpf;
+    ctx.openServiceAgreement({ client, issuerCpf: session.issuerCpf, isPreview: ctx.isPreview, signal: session.signal });
+  };
 }
 
 function editAgreement(ctx, client) {
   if (!client) return;
-  openForm('Gerar contrato', 'Confira o representante legal de ' + client.name + '.',
+  openForm(ctx, 'Gerar contrato', 'Confira o representante legal de ' + client.name + '.',
     representativeFields(client) + issuerCpfField(ctx), 'Gerar contrato', async ({ issuerCpf, ...representative }) => {
       if (!validOptionalCpf(representative.legalRepresentativeCpf)) return 'Confira o CPF do representante legal.';
       if (!validOptionalCpf(issuerCpf)) return 'Confira o CPF do representante da SL.';
@@ -615,7 +616,7 @@ function editClient(ctx, client) {
   if (client?.billingCompanyId && !payers.some(entry => entry.id === client.billingCompanyId)) {
     payerOptions.push([client.billingCompanyId, 'Empresa vinculada indisponível']);
   }
-  openForm(client ? 'Editar cadastro' : 'Novo cliente',
+  openForm(ctx, client ? 'Editar cadastro' : 'Novo cliente',
     'Informe os dados usados para acompanhar a empresa e o atendimento.',
     stringField('name', 'Nome da empresa', client?.name, { required: true, wide: true }) +
     stringField('legalName', 'Razão social', client?.legalName) +
@@ -681,7 +682,7 @@ function editProcess(ctx, process, clientId) {
   const stageOptions = Object.entries(stages);
   const clientOptions = clients.map(entry => [entry.id, entry.name]);
   const typeOptions = services.map(entry => [entry.id, entry.name]);
-  openForm(process ? 'Editar atendimento' : 'Novo atendimento',
+  openForm(ctx, process ? 'Editar atendimento' : 'Novo atendimento',
     'Defina a etapa, a próxima ação e quem responde pelo acompanhamento.',
     stringField('title', 'Nome do atendimento', process?.title, { required: true, wide: true }) +
     (process ? '' : selectField('clientId', 'Cliente', clientOptions, clientId, { required: true }) +
@@ -737,7 +738,7 @@ function editChecklistItem(ctx, process, item) {
   if (!process || !item) return;
   const stageOptions = [[item.status, checklistStages[item.status]],
     ...checklistTransitions[item.status].map(status => [status, checklistStages[status]])];
-  openForm('Atualizar checklist', item.title,
+  openForm(ctx, 'Atualizar checklist', item.title,
     selectField('status', 'Situação do item', stageOptions, item.status, { required: true, wide: true }) +
     reasonField('Motivo ou justificativa', item.reason), 'Salvar situação', async values => {
       const needsReason = ['returned', 'notApplicable'].includes(values.status);
@@ -765,7 +766,7 @@ function editChecklistItem(ctx, process, item) {
 
 function addPartner(ctx, process) {
   if (!process || serviceWorkflow(ctx.state.operations.services.find(service => service.id === process.typeId)) !== 'opening') return;
-  openForm('Adicionar sócio', 'Crie um item para acompanhar os documentos deste sócio.',
+  openForm(ctx, 'Adicionar sócio', 'Crie um item para acompanhar os documentos deste sócio.',
     stringField('name', 'Nome do sócio', '', { required: true, wide: true }), 'Adicionar ao checklist', async values => {
       if (!values.name) return 'Informe o nome do sócio.';
       const title = 'Documentos pessoais · ' + values.name;
@@ -778,7 +779,7 @@ function addPartner(ctx, process) {
 }
 
 function editService(ctx, service) {
-  openForm(service ? 'Editar serviço' : 'Novo serviço', 'Os atendimentos cadastrados continuam vinculados ao serviço.',
+  openForm(ctx, service ? 'Editar serviço' : 'Novo serviço', 'Os atendimentos cadastrados continuam vinculados ao serviço.',
     stringField('name', 'Nome do serviço', service?.name, { required: true, wide: true }) +
     stringField('family', 'Categoria', service?.family, { required: true, wide: true }) +
     stringField('description', 'Descrição', service?.description, { maxlength: 250, wide: true }) +
@@ -801,7 +802,7 @@ function editService(ctx, service) {
 }
 
 function loadInitialCatalog(ctx) {
-  openForm('Carregar catálogo inicial', 'Os serviços que já estão cadastrados serão mantidos. Só serão adicionados os serviços que faltam.', '',
+  openForm(ctx, 'Carregar catálogo inicial', 'Os serviços que já estão cadastrados serão mantidos. Só serão adicionados os serviços que faltam.', '',
     'Adicionar serviços', async () => {
       await editOperations(ctx, current => {
         const additions = missingServices(current.services).map(([id, name, family, description]) => ({
@@ -814,7 +815,7 @@ function loadInitialCatalog(ctx) {
 
 function addTask(ctx) {
   const clients = ctx.state.operations.clients.map(entry => [entry.id, entry.name]);
-  openForm('Nova tarefa', 'Adicione uma ação operacional à agenda.',
+  openForm(ctx, 'Nova tarefa', 'Adicione uma ação operacional à agenda.',
     stringField('title', 'Tarefa', '', { required: true, wide: true }) +
     selectField('clientId', 'Empresa, se houver', [['', 'Escritório'], ...clients], '', { wide: true }) +
     stringField('owner', 'Responsável', '', { required: true }) +

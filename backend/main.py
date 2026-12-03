@@ -1,4 +1,5 @@
 import logging
+from os import getenv
 from typing import Annotated, Any
 
 import psycopg
@@ -8,13 +9,24 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from . import database
-from .auth import PublicUser, get_current_user, recheck_user_for_write, require_same_origin, router as auth_router
+from .auth import PublicUser, get_current_user, initialize_auth, recheck_user_for_access, require_same_origin, router as auth_router
+from .documents import router as documents_router
+from .http_security import ApiSecurityMiddleware
+from .mfa import configured_cipher
+from .mfa_routes import router as mfa_router
 from .models import FinanceWrite, OperationsWrite
-from .recovery import router as recovery_router
 
-app = FastAPI(title='SL Contabilidade · Painel')
+api_docs = getenv('SL_ENABLE_API_DOCS') == '1' and getenv('VERCEL') != '1' and getenv('SL_SECURE_COOKIES') != '1'
+app = FastAPI(
+    title='SL Contabilidade · Painel',
+    openapi_url='/openapi.json' if api_docs else None,
+    docs_url='/docs' if api_docs else None,
+    redoc_url='/redoc' if api_docs else None,
+)
+app.add_middleware(ApiSecurityMiddleware)
 app.include_router(auth_router)
-app.include_router(recovery_router)
+app.include_router(mfa_router)
+app.include_router(documents_router)
 logger = logging.getLogger(__name__)
 Actor = Annotated[PublicUser, Depends(get_current_user)]
 
@@ -39,12 +51,21 @@ def can_write_operations(user: Actor) -> PublicUser:
 def scoped_snapshot(snapshot: dict, user: PublicUser):
     if user.role == 'operations':
         return {'revision': snapshot['revision'], 'state': {'operations': snapshot['state']['operations']}}
+    if user.role in {'finance', 'reader'}:
+        state = snapshot['state']
+        operations = state['operations']
+        clients = [
+            {key: value for key, value in client.items() if key not in {'legalRepresentativeCpf', 'legalRepresentativeName'}}
+            for client in operations['clients']
+        ]
+        return {**snapshot, 'state': {**state, 'operations': {**operations, 'clients': clients}}}
     return snapshot
 
 
 @app.exception_handler(RequestValidationError)
 async def invalid_request(_request: Request, error: RequestValidationError):
-    message = error.errors()[0]['msg'].removeprefix('Value error, ')
+    first = error.errors()[0]
+    message = first['msg'].removeprefix('Value error, ') if first['type'] == 'value_error' else 'Revise os campos da solicitação.'
     return JSONResponse(status_code=422, content={'detail': message})
 
 
@@ -72,25 +93,38 @@ async def database_error(_request: Request, error: psycopg.Error):
 
 @app.exception_handler(database.MissingDatabaseUrl)
 async def database_not_configured(_request: Request, _error: database.MissingDatabaseUrl):
-    logger.error('DATABASE_URL ausente no ambiente da Vercel.')
+    logger.error('DATABASE_URL ausente no ambiente do painel.')
     return JSONResponse(status_code=503, content={'detail': 'A conexão com o banco do painel ainda não foi configurada.'})
+
+
+@app.exception_handler(Exception)
+async def internal_error(_request: Request, error: Exception):
+    logger.error('Erro interno do painel (%s).', type(error).__name__)
+    return JSONResponse(
+        status_code=500, content={'detail': 'Não foi possível concluir a solicitação.'},
+        headers={'Cache-Control': 'no-store'},
+    )
 
 
 @app.get('/api/health')
 def health():
+    if getenv('VERCEL') == '1' or getenv('SL_SECURE_COOKIES') == '1':
+        configured_cipher()
+        initialize_auth()
     database.health()
     return {'status': 'ok', 'database': 'postgresql'}
 
 
 @app.get('/api/demo', response_model=SnapshotResult)
-def read_demo(response: Response, user: Actor):
+def read_demo(request: Request, response: Response, user: Actor):
     response.headers['Cache-Control'] = 'no-store'
-    return scoped_snapshot(database.read_snapshot(), user)
+    snapshot = database.read_snapshot(authorize=lambda connection: recheck_user_for_access(connection, request, user))
+    return scoped_snapshot(snapshot, user)
 
 
 def _save_demo_section(section, payload, request, response, user):
     def authorize(connection):
-        current = recheck_user_for_write(connection, request, user)
+        current = recheck_user_for_access(connection, request, user)
         return str(current.id), current.name
 
     response.headers['Cache-Control'] = 'no-store'

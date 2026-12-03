@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Literal
 from unicodedata import normalize, combining
 
@@ -10,20 +10,48 @@ MaxList = 5_000
 
 
 def iso_date(value: str) -> str:
-    if date.fromisoformat(value).isoformat() != value:
+    try:
+        canonical = date.fromisoformat(value).isoformat()
+    except ValueError:
+        canonical = None
+    if canonical != value:
         raise ValueError('Use uma data no formato AAAA-MM-DD.')
     return value
 
 
+def iso_timestamp(value: str) -> str:
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError('Informe um horário válido no histórico.') from None
+    return value
+
+
+def valid_text(value: str) -> str:
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        raise ValueError('O texto contém caracteres inválidos.') from None
+    if '\x00' in value:
+        raise ValueError('O texto contém caracteres inválidos.')
+    return value
+
+
 RecordId = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_-]{1,128}$')]
-Label = Annotated[str, StringConstraints(min_length=1, max_length=256)]
-ISODate = Annotated[str, AfterValidator(iso_date)]
+Label = Annotated[str, StringConstraints(min_length=1, max_length=256), AfterValidator(valid_text)]
+ShortText = Annotated[str, StringConstraints(max_length=256), AfterValidator(valid_text)]
+Note = Annotated[str, StringConstraints(max_length=400), AfterValidator(valid_text)]
+ISODate = Annotated[str, StringConstraints(max_length=10), AfterValidator(iso_date)]
+Timestamp = Annotated[str, StringConstraints(
+    pattern=r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$'
+), AfterValidator(iso_timestamp)]
 Cents = Annotated[int, Field(gt=0, le=MAX_INTEGER)]
 AuditAction = Literal['title-created', 'title-cancelled', 'settlement-created', 'settlement-reversed', 'settlement-reconciled']
+ChecklistStatus = Literal['requested', 'received', 'review', 'approved', 'returned', 'notApplicable']
 
 
 class Record(BaseModel):
-    model_config = ConfigDict(strict=True, extra='allow')
+    model_config = ConfigDict(strict=True, extra='forbid')
     id: RecordId
 
 
@@ -45,6 +73,13 @@ class Title(Record):
     accountId: RecordId
     clientId: RecordId | None = None
     serviceId: RecordId | None = None
+    partyDocument: ShortText | None = None
+    competence: Annotated[str, StringConstraints(pattern=r'^\d{4}-(0[1-9]|1[0-2])$')] | None = None
+    origin: ShortText | None = None
+    author: Label | None = None
+    authorUserId: RecordId | None = None
+    createdAt: Timestamp | None = None
+    requestId: RecordId | None = None
 
 
 class Movement(Record):
@@ -54,10 +89,14 @@ class Movement(Record):
     amount: Cents
     accountId: RecordId
     author: Label
+    authorUserId: RecordId | None = None
+    createdAt: Timestamp
     originalId: RecordId | None = None
-    reason: str | None = None
+    reason: Note | None = None
     reconciledDate: ISODate | None = None
     reconciledBy: Label | None = None
+    reconciledByUserId: RecordId | None = None
+    requestId: RecordId | None = None
 
 
 class Audit(Record):
@@ -65,18 +104,20 @@ class Audit(Record):
     action: AuditAction
     date: ISODate
     author: Label
+    authorUserId: RecordId | None = None
+    createdAt: Timestamp
     movementId: RecordId | None = None
     replacementTitleId: RecordId | None = None
     requestId: RecordId | None = None
-    reason: str = ''
+    reason: Note = ''
 
 
 class OperationEvent(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid')
     description: Label
-    details: Annotated[str, StringConstraints(max_length=2_000)]
+    details: Annotated[str, StringConstraints(max_length=2_000), AfterValidator(valid_text)]
     actor: Label
-    at: Label
+    at: Timestamp
     actorUserId: RecordId | None = None
 
 
@@ -84,25 +125,54 @@ class OperationRecord(Record):
     history: Annotated[list[OperationEvent], Field(max_length=MaxList)] = Field(default_factory=list)
 
 
+class Client(OperationRecord):
+    name: Label
+    status: Literal['active', 'provisional', 'archived']
+    legalName: ShortText = ''
+    cnpj: ShortText = ''
+    segment: ShortText = ''
+    contactName: ShortText = ''
+    payerName: ShortText = ''
+    email: ShortText = ''
+    phone: ShortText = ''
+    address: ShortText = ''
+    billingCompanyId: RecordId | Literal[''] | None = None
+    billingNote: Note = ''
+    legalRepresentativeName: ShortText = ''
+    legalRepresentativeCpf: ShortText = ''
+
+
 class ChecklistItem(OperationRecord):
     title: Label
-    status: Literal['requested', 'received', 'review', 'approved', 'returned', 'notApplicable']
+    status: ChecklistStatus
+    reason: Note = ''
 
 
 class Service(OperationRecord):
+    name: Label
+    family: Label
+    description: ShortText = ''
     workflow: Literal['general', 'opening', 'protocol'] | None = None
 
 
 class Process(OperationRecord):
     clientId: RecordId
     typeId: RecordId
+    title: Label
+    owner: Label
+    nextAction: Label
     dueDate: ISODate
+    status: Literal['new', 'waiting', 'review', 'filed', 'done', 'cancelled']
+    cancelReason: Note = ''
     checklist: Annotated[list[ChecklistItem], Field(max_length=MaxList)]
 
 
 class Task(OperationRecord):
     clientId: RecordId | None = None
+    title: Label
+    owner: Label
     date: ISODate
+    status: Literal['open', 'done']
 
 
 class Finance(BaseModel):
@@ -115,7 +185,7 @@ class Finance(BaseModel):
 
 class Operations(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    clients: Annotated[list[OperationRecord], Field(max_length=MaxList)]
+    clients: Annotated[list[Client], Field(max_length=MaxList)]
     services: Annotated[list[Service], Field(max_length=MaxList)]
     processes: Annotated[list[Process], Field(max_length=MaxList)]
     tasks: Annotated[list[Task], Field(max_length=MaxList)]

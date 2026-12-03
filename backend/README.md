@@ -5,9 +5,9 @@
 1. Crie um projeto dedicado ao painel e desative a Data API nas configurações do Supabase. O FastAPI usa a conexão PostgreSQL diretamente. As tabelas também têm RLS sem políticas para acesso público.
 2. Em **Connect** no Supabase, copie a URI do **Transaction pooler** para `DATABASE_URL` no ambiente de produção da Vercel. Substitua o marcador pela senha do banco codificada para URL e acrescente `?sslmode=require` à URI. Mantenha a variável no servidor. Para o primeiro cadastro pelo terminal, use a URI do **Session pooler** com SSL, no mesmo banco e com o mesmo usuário. As tabelas são criadas pelo backend conforme necessário.
 3. No projeto Vercel conectado a `CA10V1ANA/SL-contabilidade-painel`, configure `SL_SECURE_COOKIES=1`. Defina `SL_TRUSTED_ORIGINS` com a origem HTTPS do painel, sem caminho. Para usar mais de uma origem durante a troca de domínio, separe-as por vírgula. Mantenha `SL_ALLOW_LOCAL_SETUP` desativado. Use um banco separado em Preview quando for preciso testar deploys com persistência.
-4. Crie a primeira conta com o comando da seção abaixo, apontando `DATABASE_URL` para o Supabase do painel. Após publicar, confirme `/api/health`, entre com a primeira conta e cadastre o segundo proprietário com perfil **Administrador**. Confirme a troca obrigatória da senha temporária e o acesso dos dois. Use um banco novo sem executar `backend.seed_demo`.
+4. Configure `SL_MFA_ENCRYPTION_KEY` como variável sensível em Produção. Use uma chave diferente no ambiente que tiver banco de homologação. Crie a primeira conta com o comando da seção abaixo, apontando `DATABASE_URL` para o Supabase do painel. Na implantação de teste, confirme `/api/health`. Cada administrador configura seu próprio autenticador no primeiro acesso. Use um banco novo sem executar `backend.seed_demo` quando for uma instalação nova.
 
-Se o FastAPI passar para um VPS, o mesmo projeto Supabase pode continuar hospedando o banco. No novo domínio, sirva a interface e `/api` na mesma origem HTTPS e atualize `SL_TRUSTED_ORIGINS` e, se houver recuperação por e-mail, `SL_PUBLIC_URL`.
+Se o FastAPI passar para um VPS, o mesmo projeto Supabase pode continuar hospedando o banco. No novo domínio, sirva a interface e `/api` na mesma origem HTTPS e atualize `SL_TRUSTED_ORIGINS`. Preserve a chave de MFA usada com esse banco.
 
 ## Rodar localmente
 
@@ -24,6 +24,8 @@ python -m venv .venv
 
 Para usar um PostgreSQL já disponível, configure `DATABASE_URL` antes de iniciar o FastAPI. O usuário do banco de demonstração precisa criar as tabelas na primeira execução. O Compose usa a porta `5433` no computador e mantém os dados em um volume.
 
+Antes de iniciar a API local, gere `SL_MFA_ENCRYPTION_KEY` em um gerenciador de segredos de desenvolvimento. O valor é uma chave Fernet de 32 bytes, codificada em base64 URL-safe. No PowerShell, para experimentar com um banco descartável, rode `$env:SL_MFA_ENCRYPTION_KEY = (.\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")`. Use a mesma chave entre reinícios quando reutilizar o banco.
+
 Em outro terminal:
 
 ```powershell
@@ -31,7 +33,7 @@ npm ci
 npm run dev
 ```
 
-Abra [o painel local](http://127.0.0.1:5173). A API tem [documentação interativa](http://127.0.0.1:8000/docs) e uma [verificação de saúde do PostgreSQL](http://127.0.0.1:8000/api/health). Para compilar a interface, use `npm run build`.
+Abra [o painel local](http://127.0.0.1:5173). Use a [verificação de saúde do PostgreSQL](http://127.0.0.1:8000/api/health). Para habilitar a [documentação interativa](http://127.0.0.1:8000/docs) em desenvolvimento, defina `SL_ENABLE_API_DOCS=1` antes de iniciar a API em localhost. Para compilar a interface, use `npm run build`.
 
 ## Configurar o primeiro acesso
 
@@ -45,7 +47,7 @@ Para configurar a conta pelo navegador **em localhost**, inicie o FastAPI com `S
 
 Entre com a primeira conta e abra **Administração → Usuários e acessos** para cadastrar as demais pessoas. A senha temporária será trocada no primeiro acesso. O servidor limita a instalação a três contas, incluindo contas desativadas. A administração pode alterar perfis, desativar contas e redefinir senhas temporárias. Cada pessoa pode trocar a própria senha em **Minha conta**.
 
-Em **Minha conta**, o usuário também pode alterar o e-mail de acesso confirmando a senha atual. A mudança encerra as outras sessões e invalida links de recuperação anteriores. Em **Usuários e acessos**, um administrador pode excluir outra conta após confirmar. A exclusão encerra as sessões daquela conta, libera uma vaga e preserva os registros e históricos do painel.
+Em **Minha conta**, o usuário também pode alterar o e-mail de acesso confirmando a senha atual. A mudança encerra as outras sessões. Em **Usuários e acessos**, um administrador pode excluir outra conta após confirmar. A exclusão encerra as sessões daquela conta, libera uma vaga e preserva os registros e históricos do painel.
 
 Senhas novas e temporárias devem ter de 12 a 128 caracteres e incluir uma maiúscula, uma minúscula, um número e um símbolo. As senhas existentes continuam válidas até serem alteradas.
 
@@ -56,28 +58,31 @@ Senhas novas e temporárias devem ter de 12 a 128 caracteres e incluir uma maiú
 | Operacional | Consulta e edita clientes, atendimentos e agenda. A API mantém os dados financeiros fora deste perfil. |
 | Gestor | Consulta financeiro, relatórios e operação. |
 
-Os registros novos de auditoria recebem o usuário autenticado no servidor. As sessões expiram após oito horas e são revogadas ao sair. Redefinir a senha, desativar a conta ou mudar o perfil encerra as sessões dessa pessoa.
+Os registros novos de auditoria recebem o usuário autenticado no servidor. As sessões completas expiram após oito horas e são revogadas ao sair. Redefinir a senha, desativar a conta ou mudar o perfil revoga as sessões dessa pessoa. O coletor de logs pode acompanhar eventos `security_event` do logger `backend.security`. Habilite o nível `INFO` para incluir o resultado dos logins e limite o acesso e a retenção dos logs.
 
-## Recuperação de senha
+## Origem e dados de contratos
 
-**Esqueci minha senha** solicita um link de uso único, válido por 30 minutos. A tela confirma a solicitação da mesma forma para qualquer e-mail válido. A redefinição encerra as sessões da conta.
+Na Vercel ou quando `SL_SECURE_COOKIES=1`, inclua em `SL_TRUSTED_ORIGINS` cada origem HTTPS de onde a equipe entra no painel. Escritas e login exigem uma origem autorizada. Configure as origens de produção e de homologação em ambientes separados, com bancos distintos. A documentação interativa e a criação do administrador pelo navegador ficam indisponíveis nesses ambientes.
 
-Para habilitar o envio, configure estas variáveis no ambiente do FastAPI:
+Para gerar contratos no painel autenticado, configure `SL_CONTRACT_ISSUER` como variável privada do servidor. Seu valor é um objeto JSON com `name`, `cnpj`, `address` e `representative`, todos textos com os dados oficiais. O backend entrega essa informação apenas para Administrador e Operacional. A interface de demonstração usa dados fictícios.
 
-| Variável | Valor |
-| --- | --- |
-| `SL_PUBLIC_URL` | Endereço do painel usado nos links. Use HTTPS na instalação compartilhada. |
-| `SL_SMTP_HOST` | Host do provedor de e-mail. |
-| `SL_SMTP_SECURITY` | `starttls` (padrão) ou `ssl`. |
-| `SL_SMTP_PORT` | Porta do provedor. O padrão é 587 com STARTTLS ou 465 com SSL. |
-| `SL_SMTP_USER` e `SL_SMTP_PASSWORD` | Credenciais do provedor, mantidas no ambiente do servidor. |
-| `SL_SMTP_FROM` | Endereço de remetente autorizado pelo provedor. |
+### Verificações de segurança
 
-Quando o envio estiver indisponível, o administrador pode gerar uma senha temporária em **Administração → Usuários e acessos**. Se a conta afetada for a de um administrador, a pessoa com acesso ao terminal do servidor e ao PostgreSQL pode seguir o procedimento abaixo. A senha é pedida sem exibição:
+Execute `python -m unittest discover -s tests -p 'test_*.py'` na raiz do projeto. A suíte cobre isolamento por perfil, bloqueio de origens e limites da API, campos dos registros e trilha de auditoria. Para incluir login, sessão e MFA, defina `SL_TEST_DATABASE_URL` com a conexão de um PostgreSQL local descartável. A suíte de integração cria um esquema temporário próprio.
+
+Antes de publicar, teste as origens configuradas, o MFA dos administradores, os contratos e a restauração de backup em homologação. Valide também os registros já existentes no banco, especialmente se houve gravação direta pela API ou pelo PostgreSQL. A validação agora exige os campos previstos pelo painel.
+
+## Autenticação em dois fatores e recuperação de acesso
+
+O perfil Administrador exige um código do aplicativo autenticador depois da senha. No primeiro acesso, o painel mostra um QR Code e, após a confirmação, os códigos de recuperação de uso único. Cada administrador precisa guardá-los em local privado. Se perder o dispositivo, pode entrar com sua senha e um código de recuperação.
+
+Para redefinir uma senha, a pessoa deve procurar o administrador ou responsável pelo painel. Um administrador pode definir uma senha temporária em **Administração → Usuários e acessos**. Se necessário, o operador autorizado do servidor e do PostgreSQL pode redefinir a senha de um administrador pelo terminal. O comando solicita a nova senha temporária sem exibi-la e preserva o segundo fator cadastrado.
 
 ```powershell
 .\.venv\Scripts\python.exe -m backend.manage_users reset-password --email "conta@empresa.com.br"
 ```
+
+Se um administrador perder o autenticador e todos os códigos de recuperação, o operador autorizado deve confirmar a identidade por um canal conhecido antes de executar `python -m backend.manage_users reset-mfa --email "conta@empresa.com.br"`. Esse comando invalida o autenticador e as sessões, define uma senha temporária e exige novo cadastro do autenticador.
 
 ## Fluxos disponíveis
 

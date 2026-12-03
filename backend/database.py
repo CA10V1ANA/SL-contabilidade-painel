@@ -27,6 +27,15 @@ FINANCE_TABLES = {
     'audit': 'sl_demo_audit',
 }
 
+CHECKLIST_TRANSITIONS = {
+    'requested': {'received', 'notApplicable'},
+    'received': {'review', 'returned', 'notApplicable'},
+    'review': {'approved', 'returned', 'notApplicable'},
+    'approved': {'review', 'returned'},
+    'returned': {'received', 'notApplicable'},
+    'notApplicable': {'requested'},
+}
+
 STATE_QUERY = """
     SELECT revision, CASE WHEN revision = 0 THEN NULL ELSE jsonb_build_object(
         'operations', jsonb_build_object(
@@ -64,7 +73,7 @@ class MissingDatabaseUrl(Exception):
 
 def connect():
     url = getenv('DATABASE_URL')
-    if not url and getenv('VERCEL') == '1':
+    if not url and (getenv('VERCEL') == '1' or getenv('SL_SECURE_COOKIES') == '1'):
         raise MissingDatabaseUrl
     return psycopg.connect(url or DEFAULT_DATABASE_URL, connect_timeout=5, prepare_threshold=None)
 
@@ -82,9 +91,11 @@ def health():
         connection.execute('SELECT revision FROM sl_demo_revision WHERE singleton').fetchone()
 
 
-def read_snapshot():
+def read_snapshot(*, authorize: Callable[[psycopg.Connection], object]):
     initialize()
     with connect() as connection:
+        connection.execute("SET LOCAL lock_timeout = '5s'")
+        authorize(connection)
         revision, state = connection.execute(STATE_QUERY).fetchone()
     return {'revision': revision, 'state': state or _empty_state()}
 
@@ -135,6 +146,7 @@ def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str
     if any(movement['titleId'] in cancelled_titles for movement in requested['settlements'][len(previous['settlements']):]):
         raise InvalidSnapshot('Um lançamento cancelado não pode receber novas movimentações.')
 
+    reversed_ids = {movement.get('originalId') for movement in requested['settlements'] if movement['kind'] == 'reversal'}
     for name in ('titles', 'settlements', 'audit'):
         existing = {record['id']: record for record in previous[name]}
         for record in requested[name]:
@@ -142,6 +154,8 @@ def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str
             if old is None:
                 record.update(author=user_name, authorUserId=user_id, createdAt=timestamp)
             if name == 'settlements' and record.get('reconciledDate') and not (old or {}).get('reconciledDate'):
+                if record['id'] in reversed_ids:
+                    raise InvalidSnapshot('Uma baixa estornada não pode receber nova conferência.')
                 record.update(reconciledBy=user_name, reconciledByUserId=user_id)
     _protect_financial_history(previous, requested)
 
@@ -162,6 +176,41 @@ def _stamp_history(previous, requested, user_id, user_name, timestamp, descripti
         }]
 
 
+def _validate_billing_links(previous: list, requested: list):
+    prior_links = {client['id']: client.get('billingCompanyId') for client in previous}
+    clients = {client['id']: client for client in requested}
+    verified = set()
+    for client_id, client in clients.items():
+        payer_id = client.get('billingCompanyId')
+        if not payer_id or payer_id == prior_links.get(client_id):
+            continue
+        if payer_id not in clients or clients[payer_id]['status'] == 'archived':
+            raise InvalidSnapshot('Selecione uma empresa pagadora disponível.')
+        chain = {client_id}
+        while payer_id and payer_id not in verified:
+            if payer_id in chain:
+                raise InvalidSnapshot('O vínculo de recebimento não pode formar um ciclo entre empresas.')
+            chain.add(payer_id)
+            payer_id = clients.get(payer_id, {}).get('billingCompanyId')
+        verified.update(chain)
+
+
+def _validate_checklist_change(previous: dict, requested: dict):
+    if previous and requested['title'] != previous['title']:
+        raise ImmutableHistory('Preserve o título dos itens anteriores do checklist.')
+    status = requested['status']
+    former_status = previous.get('status')
+    if status != former_status:
+        allowed = CHECKLIST_TRANSITIONS[former_status] if former_status else {'requested'}
+        if status not in allowed:
+            raise InvalidSnapshot('A mudança de situação do item do checklist não é permitida.')
+    reason = requested.get('reason', '')
+    if status in {'returned', 'notApplicable'} and (
+        status != former_status or reason != previous.get('reason', '')
+    ) and not reason.strip():
+        raise InvalidSnapshot('Informe o motivo da devolução ou da dispensa do item.')
+
+
 def _stamp_operations(previous: dict, requested: dict, user_id: str, user_name: str, timestamp: str):
     descriptions = {
         'clients': 'Cadastro atualizado',
@@ -169,6 +218,7 @@ def _stamp_operations(previous: dict, requested: dict, user_id: str, user_name: 
         'processes': 'Atendimento atualizado',
         'tasks': 'Tarefa atualizada',
     }
+    _validate_billing_links(previous['clients'], requested['clients'])
     for name, description in descriptions.items():
         existing = {record['id']: record for record in previous[name]}
         if not existing.keys() <= {record['id'] for record in requested[name]}:
@@ -180,11 +230,16 @@ def _stamp_operations(previous: dict, requested: dict, user_id: str, user_name: 
                 continue
             if old and (old['clientId'], old['typeId']) != (record['clientId'], record['typeId']):
                 raise ImmutableHistory('Mantenha o cliente e o serviço do atendimento anterior.')
+            if record['status'] == 'cancelled' and (
+                old.get('status') != 'cancelled' or old.get('cancelReason') != record.get('cancelReason')
+            ) and not record.get('cancelReason', '').strip():
+                raise InvalidSnapshot('Informe o motivo do cancelamento do atendimento.')
             items = {item['id']: item for item in old.get('checklist', [])}
             if not items.keys() <= {item['id'] for item in record['checklist']}:
                 raise ImmutableHistory('Preserve os itens anteriores do checklist.')
             for item in record['checklist']:
                 old_item = items.get(item['id'], {})
+                _validate_checklist_change(old_item, item)
                 description = 'Item do checklist alterado' if old_item else ''
                 _stamp_history(old_item, item, user_id, user_name, timestamp, description)
 

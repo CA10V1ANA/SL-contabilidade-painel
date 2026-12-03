@@ -261,8 +261,43 @@
 
 .sl-login-forgot { display: flex; justify-content: flex-end; margin-top: 3px; }
 .sl-login-forgot .sl-login-inline-button { margin: 0; }
-.sl-login-recovery-help { margin-top: 14px; color: var(--login-muted); font-size: .875rem; line-height: 1.55; }
-.sl-login-reset-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.sl-mfa-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.sl-mfa-recovery-help { flex-basis: 100%; margin-bottom: 8px; }
+
+.sl-mfa-setup {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  border: 1px solid #d7e0f5;
+  border-radius: 10px;
+  padding: 12px 16px;
+  background: #fff;
+}
+
+.sl-mfa-qr { display: block; width: 184px; max-width: 100%; height: auto; image-rendering: pixelated; }
+.sl-mfa-manual-key { width: 100%; color: var(--login-muted); font-size: .875rem; line-height: 1.5; }
+.sl-mfa-manual-key > summary { min-height: 44px; padding-block: 10px; color: #183ab7; font-weight: 780; cursor: pointer; }
+.sl-mfa-manual-key code { display: block; margin-top: 8px; overflow-wrap: anywhere; }
+
+.sl-mfa-recovery-codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 174px), 1fr));
+  gap: 4px 14px;
+  margin: 0;
+  border: 1px solid #d7e0f5;
+  border-radius: 10px;
+  padding: 12px 16px;
+  background: #f4f7ff;
+  list-style: none;
+}
+
+.sl-mfa-recovery-codes code, .sl-mfa-manual-key code {
+  color: var(--login-ink);
+  font-family: ui-monospace, monospace;
+  font-size: .875rem;
+  line-height: 1.65;
+  user-select: all;
+}
 
 .sl-login-submit {
   display: flex;

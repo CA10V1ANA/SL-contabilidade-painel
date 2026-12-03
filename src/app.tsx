@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { listAudit, localDate } from './finance.js';
 import type { createFinanceDemo } from './finance.js';
 import { mountFinance } from './finance-ui.js';
+import { openServiceAgreement } from './business-documents.js';
 import { operationAudit, renderOperations } from './operations.js';
 import type { createOperations } from './operations.js';
 import { dateLabel } from './shared.js';
 import { Icon, Overview, Reports, initialQuery } from './dashboard';
 import { api, ApiError, roleLabels, WorkspaceConflict } from './api';
 import type { SessionUser } from './api';
-import { Login, ChangePasswordScreen, ResetPasswordScreen, PreviewWelcome } from './Login';
+import { ChangePasswordScreen, Login, PreviewWelcome } from './Login';
+import { AdminMfaEnrollment, AdminMfaVerification, MfaAccessUnavailable, RecoveryCodesScreen } from './AdminMfa';
+import type { MfaEnrollment, MfaEnrollmentResult } from './AdminMfa';
 import { AccountDialog, UsersPanel } from './UsersPanel';
 import { createPreviewStore } from './preview';
 import type { PreviewStore } from './preview';
@@ -62,6 +65,8 @@ function routeUrl(page: Page, filters: Filters = {}) {
   return `#${page}${values.size ? `?${values}` : ''}`;
 }
 
+type DialogSession = { issuerCpf: string; signal?: AbortSignal };
+
 type ModuleContext = {
   state: DemoState;
   filters: Filters;
@@ -71,6 +76,8 @@ type ModuleContext = {
   canEdit: boolean;
   canEditFinance: boolean;
   canAccessFinance: boolean;
+  dialogSession: DialogSession;
+  openServiceAgreement: typeof openServiceAgreement;
   getState: () => DemoState;
   updateState: (edit: (state: DemoState) => DemoState) => Promise<void>;
   navigate: Navigate;
@@ -157,6 +164,7 @@ function Dashboard(session: DashboardSession) {
   const [notificationDate, setNotificationDate] = useState(localDate);
   const [overviewQuery, setOverviewQuery] = useState(initialQuery);
   const [reportQuery, setReportQuery] = useState(initialQuery);
+  const [dialogSession] = useState<DialogSession>(() => ({ issuerCpf: '' }));
   const connection = useRef<Envelope | null>(null);
   const saving = useRef(false);
   const main = useRef<HTMLElement>(null);
@@ -165,6 +173,16 @@ function Dashboard(session: DashboardSession) {
   const menuClose = useRef<HTMLButtonElement>(null);
   const { page, filters } = route;
   const profile = user.role;
+
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    dialogSession.signal = controller.signal;
+    return () => {
+      dialogSession.issuerCpf = '';
+      controller.abort();
+    };
+  }, [dialogSession]);
+
   const refresh = useCallback(async () => {
     setError('');
     try {
@@ -266,9 +284,12 @@ function Dashboard(session: DashboardSession) {
         }
         if (notificationsOpen) setNotificationRefresh('idle');
       } catch (failure) {
-        if (!active || !notificationsOpen) return;
-        if (failure instanceof ApiError && failure.status === 401) onExpired?.();
-        setNotificationRefresh('error');
+        if (!active) return;
+        if (failure instanceof ApiError && failure.status === 401) {
+          onExpired?.();
+          return;
+        }
+        if (notificationsOpen) setNotificationRefresh('error');
       } finally {
         checking = false;
       }
@@ -276,10 +297,12 @@ function Dashboard(session: DashboardSession) {
     if (notificationsOpen) void syncNotifications();
     const timer = window.setInterval(syncNotifications, 60_000);
     document.addEventListener('visibilitychange', syncNotifications);
+    window.addEventListener('pageshow', syncNotifications);
     return () => {
       active = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', syncNotifications);
+      window.removeEventListener('pageshow', syncNotifications);
     };
   }, [notificationsOpen, onExpired, preview]);
 
@@ -297,8 +320,8 @@ function Dashboard(session: DashboardSession) {
   const context: ModuleContext = useMemo(() => ({
     state, filters, actor: user.name, reference: localDate(), isPreview,
     canEdit: page === 'financeiro' ? canEditFinance : canEditOperations,
-    canEditFinance, canAccessFinance, getState, updateState, navigate,
-  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, getState, updateState, navigate]);
+    canEditFinance, canAccessFinance, dialogSession, openServiceAgreement, getState, updateState, navigate,
+  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, dialogSession, getState, updateState, navigate]);
   const openAccount = () => accountDialog.current?.showModal();
   const initials = user.name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
 
@@ -401,36 +424,14 @@ function Dashboard(session: DashboardSession) {
   </div>;
 }
 
-function readRecoveryToken(): string | null {
-  const [route, query] = location.hash.slice(1).split('?', 2);
-  if (route !== 'redefinir-senha') return null;
-  const token = new URLSearchParams(query).get('token') ?? '';
-  return /^[A-Za-z0-9_-]{43}$/.test(token) ? token : '';
-}
-
 function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [checking, setChecking] = useState(true);
   const [canSetup, setCanSetup] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [emailRecoveryAvailable, setEmailRecoveryAvailable] = useState<boolean | null>(null);
-  const [recoveryToken, setRecoveryToken] = useState(readRecoveryToken);
-  const [startWithRecovery, setStartWithRecovery] = useState(false);
-
-  useEffect(() => {
-    const captureLink = () => {
-      const token = readRecoveryToken();
-      if (token === null) {
-        setRecoveryToken(null);
-        return;
-      }
-      history.replaceState(null, '', '#redefinir-senha');
-      setRecoveryToken(token);
-    };
-    captureLink();
-    window.addEventListener('hashchange', captureLink);
-    return () => window.removeEventListener('hashchange', captureLink);
-  }, []);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const needsVerification = user?.role === 'admin' && user.mfaStatus === 'verification_required';
+  const needsEnrollment = user?.role === 'admin' && user.mfaStatus === 'enrollment_required';
 
   useEffect(() => {
     let active = true;
@@ -448,29 +449,34 @@ function App() {
       }
     }
     void loadSession();
-    void api<{ emailAvailable: boolean }>('/api/auth/recovery')
-      .then((result) => { if (active) setEmailRecoveryAvailable(result.emailAvailable); })
-      .catch(() => { if (active) setEmailRecoveryAvailable(false); });
     return () => { active = false; };
   }, []);
 
   useEffect(() => {
-    if (recoveryToken !== null || !user || user.mustChangePassword || startWithRecovery) {
-      const title = recoveryToken !== null ? 'Redefinir senha' : user && !startWithRecovery ? 'Alterar senha' : 'Entrar';
-      document.title = `${title} · SL Contabilidade`;
-    }
-  }, [user, recoveryToken, startWithRecovery]);
+    let title: string | undefined;
+    if (!user) title = 'Entrar';
+    else if (needsVerification) title = 'Verificar acesso';
+    else if (user.mustChangePassword) title = 'Alterar senha';
+    else if (needsEnrollment) title = 'Configurar verificação em duas etapas';
+    else if (recoveryCodes.length) title = 'Códigos de recuperação';
+    if (title) document.title = `${title} · SL Contabilidade`;
+  }, [user, needsVerification, needsEnrollment, recoveryCodes]);
 
   const onExpired = useCallback(() => {
     setSessionExpired(true);
+    setRecoveryCodes([]);
     setUser(null);
   }, []);
+
+  function expireIfUnauthorized(error: unknown): never {
+    if (error instanceof ApiError && error.status === 401) onExpired();
+    throw error;
+  }
 
   async function enter(path: 'login' | 'setup', body: { email: string; password: string; name?: string }) {
     const loggedIn = await api<SessionUser>(`/api/auth/${path}`, { method: 'POST', body });
     setCanSetup(false);
     setSessionExpired(false);
-    setStartWithRecovery(false);
     setUser(loggedIn);
   }
 
@@ -481,6 +487,7 @@ function App() {
       if (!(error instanceof ApiError && error.status === 401)) throw error;
     }
     history.replaceState(null, '', '#visao-geral');
+    setRecoveryCodes([]);
     setUser(null);
     setSessionExpired(false);
   }
@@ -488,42 +495,42 @@ function App() {
   async function changePassword(currentPassword: string, newPassword: string) {
     setUser(await api<SessionUser>('/api/auth/password', {
       method: 'POST', body: { currentPassword, newPassword },
-    }));
+    }).catch(expireIfUnauthorized));
   }
 
   async function changeEmail(currentPassword: string, email: string) {
-    setUser(await api<SessionUser>('/api/auth/email', { method: 'PATCH', body: { currentPassword, email } }));
+    setUser(await api<SessionUser>('/api/auth/email', {
+      method: 'PATCH', body: { currentPassword, email },
+    }).catch(expireIfUnauthorized));
   }
 
-  async function requestRecovery(email: string) {
-    await api('/api/auth/forgot-password', { method: 'POST', body: { email } });
-  }
-
-  async function resetPassword(token: string, newPassword: string) {
-    await api<void>('/api/auth/reset-password', { method: 'POST', body: { token, newPassword } });
-    setUser(null);
-    setSessionExpired(false);
-  }
-
-  function closeReset(requestNew: boolean) {
-    history.replaceState(null, '', '#visao-geral');
-    setRecoveryToken(null);
-    setStartWithRecovery(requestNew);
+  function requestMfa<T>(path: 'enrollment' | 'enrollment/confirm' | 'verify', code?: string): Promise<T> {
+    return api<T>(`/api/auth/mfa/${path}`, {
+      method: 'POST', body: code === undefined ? undefined : { code },
+    }).catch(expireIfUnauthorized);
   }
 
   if (checking) return <main className="auth-check" role="status"><img src={logo} alt="" width="45" height="45" /> Verificando o acesso…</main>;
-  if (recoveryToken !== null) return <ResetPasswordScreen key={recoveryToken} token={recoveryToken}
-    onReset={resetPassword} onBack={() => closeReset(false)} onRequestNew={() => closeReset(true)} />;
-  if (!user || startWithRecovery) return <Login startWithRecovery={startWithRecovery} emailRecoveryAvailable={emailRecoveryAvailable}
-    onForgotPassword={requestRecovery} sessionExpired={sessionExpired} onLogin={(email, password) => enter('login', { email, password })}
+  if (!user) return <Login sessionExpired={sessionExpired} onLogin={(email, password) => enter('login', { email, password })}
     canSetup={canSetup} onSetup={(name, email, password) => enter('setup', { name, email, password })} />;
+  if (needsVerification) return <AdminMfaVerification onLogout={logout} onVerify={async (code) => {
+    setUser(await requestMfa<SessionUser>('verify', code));
+  }} />;
   if (user.mustChangePassword) return <ChangePasswordScreen onChangePassword={changePassword} onLogout={logout} />;
+  if (needsEnrollment) return <AdminMfaEnrollment onLogout={logout} onBegin={() => requestMfa<MfaEnrollment>('enrollment')}
+    onConfirm={async (code) => {
+      const result = await requestMfa<MfaEnrollmentResult>('enrollment/confirm', code);
+      setRecoveryCodes(result.recoveryCodes);
+      setUser(result.user);
+    }} />;
+  if (recoveryCodes.length) return <RecoveryCodesScreen codes={recoveryCodes} onContinue={() => setRecoveryCodes([])} />;
+  if (user.role === 'admin' && user.mfaStatus !== 'verified') return <MfaAccessUnavailable onLogout={logout} />;
   return <Dashboard key={user.id} user={user} onExpired={onExpired} onLogout={logout}
     onChangePassword={changePassword} onChangeEmail={changeEmail} />;
 }
 
 const previewUser: SessionUser = {
-  id: 'demonstracao', name: 'Equipe SL', email: '', role: 'admin', mustChangePassword: false,
+  id: 'demonstracao', name: 'Equipe SL', email: '', role: 'admin', mustChangePassword: false, mfaStatus: 'not_required',
 };
 
 function PreviewApp() {

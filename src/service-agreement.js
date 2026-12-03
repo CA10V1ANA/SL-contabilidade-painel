@@ -33,16 +33,24 @@ function drawParty(page, font, text, y, label) {
   throw new Error(`A identificação da ${label} ficou longa para o espaço do contrato. Revise os dados informados.`);
 }
 
-export async function createServiceAgreement(client, issuerCpf, isPreview) {
-  const response = await fetch(templateUrl);
+async function contractIssuer(issuerCpf, signal) {
+  const response = await fetch('/api/documents/contract-issuer', { cache: 'no-store', signal });
+  if (response.status === 503) throw new Error('Configure os dados da SL usados no contrato.');
+  if (!response.ok) throw new Error('Não foi possível consultar os dados da SL.');
+  const { name, cnpj, address, representative } = await response.json();
+  return `CONTRATADA: ${name}, CNPJ ${cnpj}, ESTABELECIDA EM ${address}. REPRESENTADA NESTE ATO POR ${representative}, CPF: ${cpf(issuerCpf)}.`;
+}
+
+export async function createServiceAgreement(client, issuerCpf, isPreview, signal) {
+  const fictional = import.meta.env.MODE === 'demo' || isPreview;
+  const office = fictional
+    ? 'CONTRATADA: SL CONTABILIDADE, CNPJ 00.000.000/0000-00, ESTABELECIDA NO ENDEREÇO DE EXEMPLO. REPRESENTADA NESTE ATO POR REPRESENTANTE FICTÍCIO, PORTADOR DO CPF: 000.000.000-00.'
+    : await contractIssuer(issuerCpf, signal);
+  const response = await fetch(templateUrl, { signal });
   if (!response.ok) throw new Error('Não foi possível carregar o modelo da SL.');
   const pdf = await PDFDocument.load(await response.arrayBuffer(), { updateMetadata: false });
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const [firstPage] = pdf.getPages();
-  const fictional = import.meta.env.MODE === 'demo' || isPreview;
-  const office = fictional
-    ? `CONTRATADA: SL CONTABILIDADE, CNPJ 00.000.000/0000-00, ESTABELECIDA NO ENDEREÇO DE EXEMPLO. REPRESENTADA NESTE ATO POR REPRESENTANTE FICTÍCIO, PORTADOR DO CPF: 000.000.000-00.`
-    : `CONTRATADA: F S LIMA CNPJ 21.647.223/0001-15, ESTABELECIDA NA AV. JUVENAL DE CASTRO 316, CENTRO NA CIDADE DE - HORIZONTE CEARA. REPRESENTADA NESTE ATO PELO SR. FRANCISCO SANDRO LIMA, PORTADOR DO CPF: ${cpf(issuerCpf)}.`;
   const customer = `CONTRATANTE: ${client.legalName || client.name}, CNPJ ${client.cnpj || blank}. ESTABELECIDA EM ${client.address || blank}. REPRESENTADA NESTE ATO POR ${client.legalRepresentativeName || blank}, CPF: ${cpf(client.legalRepresentativeCpf)}.`;
   drawParty(firstPage, font, office, 646.2, 'contratada');
   drawParty(firstPage, font, customer, 590.4, 'contratante');

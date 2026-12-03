@@ -6,15 +6,12 @@ import './login.css';
 
 type LoginProps = {
   onLogin: (email: string, password: string) => Promise<void>;
-  onForgotPassword: (email: string) => Promise<void>;
-  emailRecoveryAvailable: boolean | null;
-  startWithRecovery?: boolean;
   onSetup?: (name: string, email: string, password: string) => Promise<void>;
   canSetup?: boolean;
   sessionExpired?: boolean;
 };
 
-function LoginIcon({ name, size = 18 }: { name: string; size?: number }) {
+export function LoginIcon({ name, size = 18 }: { name: string; size?: number }) {
   return <span className="sl-login-icon" aria-hidden="true" dangerouslySetInnerHTML={{ __html: icon(name, size) }} />;
 }
 
@@ -42,13 +39,18 @@ function LoginCover() {
   </div>;
 }
 
-function LoginLayout({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+export function LoginLayout({ title, description, children, focusHeading = false }: {
+  title: string;
+  description: string;
+  children: ReactNode;
+  focusHeading?: boolean;
+}) {
   const heading = useRef<HTMLHeadingElement>(null);
   const previousTitle = useRef(title);
   useEffect(() => {
-    if (previousTitle.current !== title) heading.current?.focus({ preventScroll: true });
+    if (focusHeading || previousTitle.current !== title) heading.current?.focus({ preventScroll: true });
     previousTitle.current = title;
-  }, [title]);
+  }, [focusHeading, title]);
   return <main className="sl-login">
     <LoginCover />
     <section className="sl-login-form-pane" aria-labelledby="sl-login-title">
@@ -98,19 +100,19 @@ function PasswordField({ id, label, name, isNew = false, describedBy, onChange }
   </div>;
 }
 
-function SubmitButton({ label, pending }: { label: string; pending: boolean }) {
+export function SubmitButton({ label, pending }: { label: string; pending: boolean }) {
   return <button className="sl-login-submit" type="submit" disabled={pending} aria-busy={pending}>
     <span>{pending ? 'Aguarde…' : label}</span>
     {pending ? <span className="sl-login-spinner" aria-hidden="true" /> : <LoginIcon name="arrow-right" size={19} />}
   </button>;
 }
 
-function Feedback({ message, kind = 'error' }: { message: string; kind?: 'error' | 'notice' }) {
+export function Feedback({ message, kind = 'error' }: { message: string; kind?: 'error' | 'notice' }) {
   if (!message) return null;
   return <p className={`sl-login-feedback sl-login-feedback-${kind}`} role={kind === 'error' ? 'alert' : 'status'}>{message}</p>;
 }
 
-function useAuthAction() {
+export function useAuthAction() {
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -133,12 +135,12 @@ function useAuthAction() {
   return { pending, error, setError, run };
 }
 
-function EmailField({ value, onChange, forRecovery = false }: { value: string; onChange: (email: string) => void; forRecovery?: boolean }) {
+function EmailField({ value, onChange }: { value: string; onChange: (email: string) => void }) {
   return <div className="sl-login-field">
     <label htmlFor="sl-login-email">E-mail</label>
     <div className="sl-login-input-wrap">
       <LoginIcon name="mail" />
-      <input type="email" id="sl-login-email" name="email" autoComplete={forRecovery ? 'email' : 'username'} inputMode="email"
+      <input type="email" id="sl-login-email" name="email" autoComplete="username" inputMode="email"
         value={value} onChange={(event) => onChange(event.target.value)}
         autoCapitalize="off" spellCheck={false} maxLength={254} placeholder="nome@empresa.com.br" required />
     </div>
@@ -148,13 +150,11 @@ function EmailField({ value, onChange, forRecovery = false }: { value: string; o
 type LoginMode = 'login' | 'setup' | 'forgot';
 
 export function Login({
-  onLogin, onForgotPassword, emailRecoveryAvailable, startWithRecovery = false,
-  onSetup, canSetup = false, sessionExpired = false,
+  onLogin, onSetup, canSetup = false, sessionExpired = false,
 }: LoginProps) {
-  const [mode, setMode] = useState<LoginMode>(startWithRecovery ? 'forgot' : 'login');
+  const [mode, setMode] = useState<LoginMode>('login');
   const [email, setEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [sent, setSent] = useState(false);
   const { pending, error, setError, run } = useAuthAction();
   const showSetup = mode === 'setup' && canSetup && Boolean(onSetup);
 
@@ -180,35 +180,15 @@ export function Login({
 
   function switchForm(next: LoginMode) {
     setNewPassword('');
-    setSent(false);
     setError('');
     setMode(next);
   }
 
-  function requestReset(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!emailRecoveryAvailable) return;
-    const destination = String(new FormData(event.currentTarget).get('email')).trim();
-    void run(async () => {
-      await onForgotPassword(destination);
-      setSent(true);
-    });
-  }
-
   if (mode === 'forgot') {
-    const description = sent ? 'Se houver uma conta ativa com esse e-mail, você receberá um link para criar uma nova senha.'
-      : emailRecoveryAvailable ? 'Use o e-mail cadastrado no painel da SL.' : '';
-    return <LoginLayout title={sent ? 'Confira seu e-mail' : 'Recupere sua senha'} description={description}>
-      {!sent && (emailRecoveryAvailable ? <form className="sl-login-form" onSubmit={requestReset}>
-        <EmailField value={email} onChange={setEmail} forRecovery />
-        <Feedback message={error} />
-        <SubmitButton label="Enviar link de recuperação" pending={pending} />
-      </form> : <Feedback kind="notice" message={emailRecoveryAvailable === null
-        ? 'Verificando a disponibilidade da recuperação por e-mail.'
-        : 'A recuperação por e-mail está indisponível. Peça ao administrador do painel para redefinir sua senha.'} />)}
-      {sent && <p className="sl-login-recovery-help">Confira também a pasta de spam. O link é válido por 30 minutos.</p>}
+    return <LoginLayout title="Recupere seu acesso"
+      description="Fale com a pessoa responsável pelo painel para solicitar uma senha temporária.">
       <footer className="sl-login-footer">
-        <button className="sl-login-inline-button" type="button" disabled={pending} onClick={() => switchForm('login')}>Voltar para o login</button>
+        <button className="sl-login-inline-button" type="button" onClick={() => switchForm('login')}>Voltar para o login</button>
       </footer>
     </LoginLayout>;
   }
@@ -281,54 +261,5 @@ export function ChangePasswordScreen({ onChangePassword, onLogout }: {
     <footer className="sl-login-footer">
       <button className="sl-login-inline-button" type="button" disabled={pending} onClick={() => void run(onLogout)}>Sair</button>
     </footer>
-  </LoginLayout>;
-}
-
-export function ResetPasswordScreen({ token, onReset, onBack, onRequestNew }: {
-  token: string;
-  onReset: (token: string, password: string) => Promise<void>;
-  onBack: () => void;
-  onRequestNew: () => void;
-}) {
-  const { pending, error, setError, run } = useAuthAction();
-  const [password, setPassword] = useState('');
-  const [completed, setCompleted] = useState(false);
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const next = String(fields.get('newPassword'));
-    if (!passwordMeetsRules(next)) {
-      setError('Cumpra todos os critérios para criar a senha.');
-      return;
-    }
-    if (next !== fields.get('confirmation')) {
-      setError('As senhas precisam ser iguais.');
-      return;
-    }
-    void run(async () => {
-      await onReset(token, next);
-      setCompleted(true);
-    });
-  }
-
-  return <LoginLayout title={completed ? 'Senha redefinida' : 'Redefina sua senha'}
-    description={completed ? 'Entre no painel com a nova senha.' : 'Escolha uma nova senha para sua conta.'}>
-    {completed ? <button type="button" className="sl-login-submit" onClick={onBack}>
-      <span>Voltar para o login</span><LoginIcon name="arrow-right" size={19} />
-    </button> : token ? <form className="sl-login-form" onSubmit={submit}>
-      <div>
-        <PasswordField id="sl-reset-password" name="newPassword" label="Nova senha" isNew
-          onChange={setPassword} describedBy="sl-reset-password-rules" />
-        <PasswordRules id="sl-reset-password-rules" password={password} />
-      </div>
-      <PasswordField id="sl-reset-confirmation" name="confirmation" label="Confirmação da senha" isNew />
-      <Feedback message={error} />
-      <SubmitButton label="Redefinir senha" pending={pending} />
-    </form> : <Feedback kind="notice" message="Abra o link recebido por e-mail ou solicite outro." />}
-    {!completed && <footer className="sl-login-footer sl-login-reset-actions">
-      <button className="sl-login-inline-button" type="button" disabled={pending} onClick={onRequestNew}>Solicitar novo link</button>
-      <button className="sl-login-inline-button" type="button" disabled={pending} onClick={onBack}>Voltar</button>
-    </footer>}
   </LoginLayout>;
 }

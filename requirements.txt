@@ -2,3 +2,5 @@ fastapi==0.165.0
 uvicorn==0.55.0
 psycopg[binary]==3.3.9
 pydantic==2.14.4
+cryptography==51.0.0
+pyotp==2.9.0
