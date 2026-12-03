@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import database, recurrences
+from . import database, movement_attachments, recurrences
 from .auth import PublicUser, get_current_user, initialize_auth, recheck_user_for_access, require_same_origin, router as auth_router
 from .documents import router as documents_router
 from .http_security import ApiSecurityMiddleware
@@ -169,3 +169,38 @@ def save_recurrence(payer_id: RecordId, payload: recurrences.RecurrenceWrite, re
 def generate_recurrences(payload: recurrences.RecurrenceBatch, request: Request,
                          user: Annotated[PublicUser, Depends(can_write_finance)]):
     return scoped_snapshot(recurrences.generate(payload, authorize=_write_actor(request, user)), user)
+
+
+@app.get('/api/demo/titles/{title_id}/attachments')
+def title_attachments(title_id: RecordId, request: Request, user: Annotated[PublicUser, Depends(can_read_finance)]):
+    items = movement_attachments.list_for_title(
+        title_id, authorize=lambda connection: recheck_user_for_access(connection, request, user),
+    )
+    if items is None:
+        raise HTTPException(status_code=404, detail='O lançamento não foi encontrado.')
+    return items
+
+
+@app.put('/api/demo/movements/{movement_id}/attachment', dependencies=[Depends(require_same_origin)])
+def save_movement_attachment(movement_id: RecordId, payload: movement_attachments.AttachmentUpload, request: Request,
+                             user: Annotated[PublicUser, Depends(can_write_finance)]):
+    item = movement_attachments.put(movement_id, payload, authorize=_write_actor(request, user))
+    if item is None:
+        raise HTTPException(status_code=404, detail='A baixa não foi encontrada.')
+    return item
+
+
+@app.get('/api/demo/movements/{movement_id}/attachment')
+def download_movement_attachment(movement_id: RecordId, request: Request,
+                                 user: Annotated[PublicUser, Depends(can_read_finance)]):
+    attachment = movement_attachments.read(
+        movement_id, authorize=lambda connection: recheck_user_for_access(connection, request, user),
+    )
+    if attachment is None:
+        raise HTTPException(status_code=404, detail='O comprovante não foi encontrado.')
+    name, media_type, data = attachment
+    return Response(data, media_type=media_type, headers={
+        'Content-Disposition': movement_attachments.content_disposition(name, media_type),
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'X-Content-Type-Options': 'nosniff',
+    })

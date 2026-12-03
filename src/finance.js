@@ -473,6 +473,7 @@ export function createFinanceDemo(today = localDate()) {
       { id: 'caixa', name: 'Caixa do escritório', openingBalance: 50_000, openingDate },
     ],
     titles: [], settlements: [],
+    collectionEvents: /** @type {import('./collections.js').CollectionEvent[]} */ ([]),
     audit: /** @type {{ id: string, action: string, titleId: string, movementId: string | null, date: string,
       createdAt: string, author: string, reason: string, replacementTitleId?: string, requestId?: string | null }[]} */ ([]),
   };

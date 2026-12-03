@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { listAudit, localDate } from './finance.js';
 import type { createFinanceDemo } from './finance.js';
 import { mountFinance } from './finance-ui.js';
-import { openServiceAgreement } from './business-documents.js';
+import { openCompanyStatement, openServiceAgreement } from './business-documents.js';
 import { operationAudit, renderOperations } from './operations.js';
 import type { createOperations } from './operations.js';
 import { dateLabel } from './shared.js';
@@ -20,6 +20,8 @@ import { PreviewDataPanel } from './PreviewDataPanel';
 import { Notifications } from './Notifications';
 import { buildNotifications } from './notification-rules.js';
 import { notifyAction } from './action-feedback.js';
+import { createAttachmentAccess } from './attachments';
+import type { AttachmentAccess } from './attachments';
 import logo from '../assets/sl.svg';
 
 export type DemoState = {
@@ -33,7 +35,7 @@ export type Envelope = { revision: number; state: Partial<DemoState> };
 type FinanceAudit = { id: string; date: string; createdAt?: string; action: string; author: string; description: string; reason?: string };
 
 const emptyWorkspace: DemoState = {
-  finance: { accounts: [], titles: [], settlements: [], audit: [] },
+  finance: { accounts: [], titles: [], settlements: [], audit: [], collectionEvents: [] },
   operations: { clients: [], services: [], processes: [], tasks: [] },
 };
 
@@ -78,8 +80,10 @@ type ModuleContext = {
   canAccessFinance: boolean;
   dialogSession: DialogSession;
   openServiceAgreement: typeof openServiceAgreement;
+  openCompanyStatement: typeof openCompanyStatement;
   getState: () => DemoState;
   updateState: (edit: (state: DemoState) => DemoState) => Promise<void>;
+  attachments: AttachmentAccess;
   recurrences: {
     read: () => Promise<RecurrenceRules>;
     save: (payerId: string, body: RecurrenceSave) => Promise<RecurrenceRules>;
@@ -372,11 +376,12 @@ function Dashboard(session: DashboardSession) {
   const notificationGroups = useMemo(() => buildNotifications(newerSnapshot ? workspace(newerSnapshot) : state, {
     canAccessFinance, reference: notificationDate,
   }), [newerSnapshot, state, canAccessFinance, notificationDate]);
+  const attachments = useMemo(() => preview?.attachments ?? createAttachmentAccess(onExpired), [preview, onExpired]);
   const context: ModuleContext = useMemo(() => ({
     state, filters, actor: user.name, reference: localDate(), isPreview,
     canEdit: page === 'financeiro' ? canEditFinance : canEditOperations,
-    canEditFinance, canAccessFinance, dialogSession, openServiceAgreement, getState, updateState, recurrences, navigate,
-  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, dialogSession, getState, updateState, recurrences, navigate]);
+    canEditFinance, canAccessFinance, dialogSession, openCompanyStatement, openServiceAgreement, getState, updateState, attachments, recurrences, navigate,
+  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, dialogSession, getState, updateState, attachments, recurrences, navigate]);
   const openAccount = () => accountDialog.current?.showModal();
   const initials = user.name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
 

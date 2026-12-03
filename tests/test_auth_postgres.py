@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import secrets
+from base64 import b64encode
 from asyncio import gather
 from http.cookies import SimpleCookie
 from unittest import IsolatedAsyncioTestCase, skipUnless
@@ -40,7 +41,7 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
             initialize.cache_clear()
             self.addCleanup(initialize.cache_clear)
 
-    async def request(self, method, path, payload=None, cookie='', origin='https://painel.example'):
+    async def request(self, method, path, payload=None, cookie='', origin='https://painel.example', *, raw=False):
         path, _, query = path.partition('?')
         request_headers = {
             'host': 'painel.example', 'x-sl-request': '1', 'sec-fetch-site': 'same-origin',
@@ -67,7 +68,7 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         headers = dict(sent[0]['headers'])
         self.assertEqual(headers[b'cache-control'], b'no-store')
         body = b''.join(message.get('body', b'') for message in sent[1:])
-        return sent[0]['status'], json.loads(body) if body else None, headers
+        return sent[0]['status'], (body if raw else json.loads(body)) if body else None, headers
 
     def session_cookie(self, headers):
         cookies = SimpleCookie(headers[b'set-cookie'].decode())
@@ -212,3 +213,88 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual(status, 200, after_cancel)
         self.assertEqual((after_cancel['rows'][0]['status'], after_cancel['rows'][0]['titleId']), ('issued', title['id']))
         self.assertEqual((await self.request('POST', f'{path}/generate', {**batch, 'revision': cancelled['revision']}, admin))[0], 422)
+
+    async def test_collection_history_is_stamped_immutable_and_compatible_with_older_clients(self):
+        first = auth.Identity(name='Equipe de cobrança', email='admin@example.com', password='M3d1r-R0cha-Azul!')
+        administrator, _token = auth.create_first_admin(first)
+        database.seed_empty_snapshot(generate_snapshot())
+        admin = await self.login(first.email, first.password)
+        _, snapshot, _ = await self.request('GET', '/api/demo', cookie=admin)
+        finance = snapshot['state']['finance']
+        contact = {
+            'id': 'contato-teste', 'titleId': 'sl-1048', 'status': 'noResponse', 'note': 'Sem retorno pelo telefone.',
+            'author': 'Autor enviado pela interface', 'createdAt': '2020-01-01T00:00:00Z',
+        }
+        status, saved, _ = await self.request('PUT', '/api/demo/finance', {
+            'revision': snapshot['revision'], 'data': {**finance, 'collectionEvents': [contact]},
+        }, admin)
+        self.assertEqual(status, 200, saved)
+        [event] = saved['state']['finance']['collectionEvents']
+        self.assertEqual((event['author'], event['authorUserId']), (administrator.name, str(administrator.id)))
+        self.assertNotEqual(event['createdAt'], contact['createdAt'])
+        finance = saved['state']['finance']
+        invalid = {**event, 'note': 'Edição indevida'}
+        self.assertEqual((await self.request('PUT', '/api/demo/finance', {
+            'revision': saved['revision'], 'data': {**finance, 'collectionEvents': [invalid]},
+        }, admin))[0], 422)
+        del finance['collectionEvents']
+        status, persisted, _ = await self.request('PUT', '/api/demo/finance', {
+            'revision': saved['revision'], 'data': finance,
+        }, admin)
+        self.assertEqual(status, 200, persisted)
+        self.assertEqual(persisted['state']['finance']['collectionEvents'], [event])
+
+    async def test_attachments_are_private_and_preserved_after_reversal(self):
+        first = auth.Identity(name='Conta de teste', email='admin@example.com', password='M3d1r-R0cha-Azul!')
+        auth.create_first_admin(first)
+        database.seed_empty_snapshot(generate_snapshot())
+        admin = await self.login(first.email, first.password)
+        _, snapshot, _ = await self.request('GET', '/api/demo', cookie=admin)
+        finance = snapshot['state']['finance']
+        movement = next(item for item in finance['settlements'] if item['titleId'] == 'sl-1048')
+        url = f"/api/demo/movements/{movement['id']}/attachment"
+        title_url = '/api/demo/titles/sl-1048/attachments'
+        content = b'%PDF-1.7\n' + b' ' * 8192 + b'%%EOF'
+        file = {'fileName': 'Comprovante fictício.pdf', 'mediaType': 'application/pdf', 'data': b64encode(content).decode()}
+        self.assertEqual((await self.request('GET', title_url, cookie=admin))[1], [])
+        self.assertEqual((await self.request('PUT', url, file, admin, origin=''))[0], 403)
+        status, metadata, _ = await self.request('PUT', url, file, admin)
+        self.assertEqual(status, 200, metadata)
+        self.assertEqual(metadata['fileName'], file['fileName'])
+        self.assertEqual(metadata['size'], len(content))
+        self.assertNotIn('data', metadata)
+        self.assertEqual((await self.request('GET', title_url, cookie=admin))[1], [metadata])
+        self.assertEqual((await self.request('GET', url))[0], 401)
+        status, downloaded, headers = await self.request('GET', url, cookie=admin, raw=True)
+        self.assertEqual((status, downloaded), (200, content))
+        self.assertEqual(headers[b'x-content-type-options'], b'nosniff')
+        self.assertIn(b'attachment;', headers[b'content-disposition'])
+
+        email, password = 'operacao@example.com', 'V3rde-R0cha-Azul!'
+        self.assertEqual((await self.request('POST', '/api/users', {
+            'name': 'Operação de teste', 'email': email, 'password': password, 'role': 'operations',
+        }, admin))[0], 201)
+        provisional = await self.login(email, password)
+        status, _, changed = await self.request('POST', '/api/auth/password', {
+            'currentPassword': password, 'newPassword': 'Azul-1ndaia-V3rde!',
+        }, provisional)
+        self.assertEqual(status, 200)
+        operation = self.session_cookie(changed)
+        for endpoint in (url, title_url):
+            self.assertEqual((await self.request('GET', endpoint, cookie=operation))[0], 403)
+        self.assertEqual((await self.request('PUT', url, file, operation))[0], 403)
+
+        reversal = {**movement, 'id': 'estorno-anexo', 'kind': 'reversal', 'originalId': movement['id'],
+                    'reason': 'Estorno para preservar o comprovante.'}
+        finance['settlements'].append(reversal)
+        finance['audit'].append({
+            'id': 'auditoria-estorno-anexo', 'titleId': reversal['titleId'], 'movementId': reversal['id'],
+            'action': 'settlement-reversed', 'date': reversal['date'], 'reason': reversal['reason'],
+            'author': reversal['author'], 'createdAt': reversal['createdAt'],
+        })
+        status, result, _ = await self.request('PUT', '/api/demo/finance', {
+            'revision': snapshot['revision'], 'data': finance,
+        }, admin)
+        self.assertEqual(status, 200, result)
+        self.assertEqual((await self.request('PUT', url, file, admin))[0], 422)
+        self.assertEqual((await self.request('GET', url, cookie=admin, raw=True))[1], content)

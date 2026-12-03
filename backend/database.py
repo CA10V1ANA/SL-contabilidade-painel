@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import cache
@@ -26,6 +27,7 @@ FINANCE_TABLES = {
     'titles': 'sl_demo_title',
     'settlements': 'sl_demo_movement',
     'audit': 'sl_demo_audit',
+    'collectionEvents': 'sl_demo_collection_event',
 }
 
 CHECKLIST_TRANSITIONS = {
@@ -49,7 +51,8 @@ STATE_QUERY = """
             'accounts', (SELECT COALESCE(jsonb_agg(payload ORDER BY position), '[]'::jsonb) FROM sl_demo_account),
             'titles', (SELECT COALESCE(jsonb_agg(payload ORDER BY position), '[]'::jsonb) FROM sl_demo_title),
             'settlements', (SELECT COALESCE(jsonb_agg(payload ORDER BY position), '[]'::jsonb) FROM sl_demo_movement),
-            'audit', (SELECT COALESCE(jsonb_agg(payload ORDER BY position), '[]'::jsonb) FROM sl_demo_audit)
+            'audit', (SELECT COALESCE(jsonb_agg(payload ORDER BY position), '[]'::jsonb) FROM sl_demo_audit),
+            'collectionEvents', (SELECT COALESCE(jsonb_agg(payload ORDER BY position), '[]'::jsonb) FROM sl_demo_collection_event)
         )
     ) END AS state
     FROM sl_demo_revision WHERE singleton
@@ -129,7 +132,31 @@ def _protect_financial_history(previous: dict, state: dict):
                 raise ImmutableHistory('Mantenha os registros financeiros anteriores e use o estorno para corrigir baixas.')
 
 
-def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str, timestamp: str, *, recurrence=False):
+def _stamp_collection_events(previous, requested, user_id, user_name, timestamp, reference):
+    existing = previous.get('collectionEvents', [])
+    new_events = requested.setdefault('collectionEvents', existing)[len(existing):]
+    if not new_events:
+        return
+    titles = {title['id']: title for title in previous['titles']}
+    cancelled = {event['titleId'] for event in previous['audit']
+                 if event['action'] == 'title-cancelled' and event['date'] <= reference}
+    paid = defaultdict(int)
+    for movement in previous['settlements']:
+        if movement['date'] <= reference:
+            paid[movement['titleId']] += movement['amount'] * (1 if movement['kind'] == 'settlement' else -1)
+    for event in new_events:
+        title_id = event['titleId']
+        title = titles.get(title_id)
+        if (not title or title['direction'] != 'receber' or title['issuedDate'] > reference
+                or title_id in cancelled or paid[title_id] >= title['amount']):
+            raise InvalidSnapshot('Registre o contato em uma cobrança com saldo em aberto.')
+        if any(event.get(field) and event[field] < reference for field in ('promiseDate', 'nextContactDate')):
+            raise InvalidSnapshot('A previsão de pagamento e o próximo contato devem ser de hoje em diante.')
+        event.update(author=user_name, authorUserId=user_id, createdAt=timestamp)
+
+
+def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str, timestamp: str,
+                   *, recurrence=False, reference=None):
     account_names = {normalize_label(account['name']) for account in previous['accounts']}
     for account in requested['accounts'][len(previous['accounts']):]:
         name = normalize_label(account['name'])
@@ -163,6 +190,7 @@ def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str
                 if record['id'] in reversed_ids:
                     raise InvalidSnapshot('Uma baixa estornada não pode receber nova conferência.')
                 record.update(reconciledBy=user_name, reconciledByUserId=user_id)
+    _stamp_collection_events(previous, requested, user_id, user_name, timestamp, reference or timestamp[:10])
     _protect_financial_history(previous, requested)
 
 
@@ -294,7 +322,7 @@ def _persist_snapshot(connection, revision, previous, state):
 
     for section, tables in (('operations', OPERATIONS_TABLES), ('finance', FINANCE_TABLES)):
         for name, table in tables.items():
-            _save_records(connection, table, previous[section][name], state[section][name])
+            _save_records(connection, table, previous[section].get(name, []), state[section].get(name, []))
 
     return {'revision': _advance_revision(connection), 'state': state}
 
@@ -309,8 +337,16 @@ def save_section(
         user_id, user_name = authorize(connection)
         previous = _locked_state(connection, revision)
         timestamp = datetime.now(UTC).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-        stamp = {'finance': _stamp_finance, 'operations': _stamp_operations}[section]
-        stamp(previous[section], data, user_id, user_name, timestamp)
+        if section == 'finance':
+            reference = None
+            if len(data.get('collectionEvents', [])) > len(previous[section]['collectionEvents']):
+                day, = connection.execute(
+                    "SELECT (%s::timestamptz AT TIME ZONE 'America/Sao_Paulo')::date", (timestamp,),
+                ).fetchone()
+                reference = day.isoformat()
+            _stamp_finance(previous[section], data, user_id, user_name, timestamp, reference=reference)
+        else:
+            _stamp_operations(previous[section], data, user_id, user_name, timestamp)
         return _persist_snapshot(connection, revision, previous, {**previous, section: data})
 
 

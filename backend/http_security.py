@@ -1,6 +1,12 @@
+import re
+
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .movement_attachments import UPLOAD_REQUEST_LIMIT
+
+ATTACHMENT_UPLOAD = re.compile(r'/api/demo/movements/[A-Za-z0-9_-]{1,128}/attachment')
 
 
 class ApiSecurityMiddleware:
@@ -21,6 +27,8 @@ class ApiSecurityMiddleware:
 
         if scope['method'] in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             limit = 8 * 1024 * 1024 if path in {'/api/demo/finance', '/api/demo/operations'} else 8 * 1024
+            if scope['method'] == 'PUT' and ATTACHMENT_UPLOAD.fullmatch(path):
+                limit = UPLOAD_REQUEST_LIMIT
             headers = Headers(scope=scope)
             length = headers.get('content-length')
             if length and (not length.isdecimal() or len(length) > 10):

@@ -25,4 +25,11 @@ Clique em **Entrar na demonstração** e use os formulários do Financeiro, Clie
 - Na ficha da empresa atendida, selecione a **Empresa que centraliza o pagamento mensal** e registre a justificativa. As mensalidades agrupadas podem ser lançadas na empresa pagadora. Serviços avulsos continuam podendo ter lançamentos próprios.
 - Na prévia do recibo, use **Imprimir ou salvar PDF**. Os documentos da demonstração são identificados como fictícios.
 
+## Acompanhamento de cobranças e extrato
+
+- No **Financeiro**, abra uma cobrança e use **Registrar contato** para salvar o resultado, uma promessa de pagamento e a data do próximo contato, quando houver.
+- Em **Visão geral → Pendências do dia**, abra os grupos de promessas, retornos e recebimentos a conferir para chegar ao lançamento ou à baixa.
+- No **Histórico de baixas** do lançamento, use **Anexar comprovante** para guardar um PDF, PNG ou JPEG de até 2 MB por baixa.
+- Em **Clientes e empresas**, abra a ficha e escolha **Extrato da empresa**. Selecione o período e use **Imprimir ou salvar PDF** na prévia.
+
 Na compilação integrada, `VITE_SL_DOCUMENT_LEGAL_NAME` e `VITE_SL_DOCUMENT_CNPJ` preenchem a identificação pública do escritório nos recibos. Esses valores entram no código entregue ao navegador. Os dados da SL usados nos contratos são configurados no servidor conforme o [guia do backend](backend/README.md). O painel solicita o CPF do representante da SL uma vez por sessão nesta aba e usa esse dado para gerar o PDF. As cláusulas, os honorários e as datas seguem o modelo fornecido pela SL.

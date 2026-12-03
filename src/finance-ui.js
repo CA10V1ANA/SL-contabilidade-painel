@@ -4,6 +4,7 @@ import {
 } from './finance.js';
 import { WorkspaceConflict } from './api';
 import { notifyAction } from './action-feedback.js';
+import { collectionSection, mountAttachments, mountCollection } from './finance-followup-ui.js';
 import { openSettlementReceipt } from './business-documents.js';
 import { mountRecurrences } from './recurrences-ui.js';
 import { icon } from './icons.js';
@@ -684,12 +685,15 @@ export function mountFinance(root, ctx) {
         ${cancellation.replacementTitleId ? `<button type="button" class="fin-text-button" data-related-title="${e(cancellation.replacementTitleId)}">Ver lançamento substituto · ${e(cancellation.replacementTitleId)}</button>` : ''}</div>` : ''}
       ${supersedes ? `<button type="button" class="fin-text-button" data-related-title="${e(supersedes.titleId)}">Ver lançamento original · ${e(supersedes.titleId)}</button>` : ''}
       <h3>Histórico de baixas</h3>
+      <button type="button" class="fin-text-button" data-attachment-retry hidden>Tentar carregar comprovantes</button>
       ${title.movements.length ? `<ul class="fin-history">${title.movements.map(entry => {
         const isReversal = entry.kind === 'reversal';
         const canReverse = permission && !isReversal && !reversed.has(entry.id) && !entry.reversed;
         const target = entry.id === movementId ? ' data-notified-movement tabindex="-1"' : '';
-        return `<li${target}><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${!entry.reversed && canIssueReceipt(entry) ? receiptButton(entry.id) : ''}${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
+        return `<li${target}><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}
+          ${!isReversal ? `<div class="fin-attachment" data-attachment-slot="${e(entry.id)}"${canReverse ? ' data-attachment-editable' : ''}></div>` : ''}</div><div class="fin-history-actions">${!entry.reversed && canIssueReceipt(entry) ? receiptButton(entry.id) : ''}${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
       }).join('')}</ul>` : '<p class="fin-muted">Nenhuma baixa registrada.</p>'}
+      ${title.direction === 'receber' ? collectionSection(permission && title.remaining > 0) : ''}
       ${permission && !cancellation && !canCorrect ? '<p class="fin-muted">Para corrigir ou cancelar este lançamento, estorne as baixas ativas no histórico acima.</p>' : ''}
       <div class="fin-dialog-actions">
         <button type="button" class="button button-secondary" data-dismiss>Fechar</button>
@@ -702,6 +706,9 @@ export function mountFinance(root, ctx) {
       openPayment(title);
     });
     dialog.showModal();
+    const collection = body.querySelector('.fin-collection');
+    if (collection) mountCollection(collection, { title, permission, read: () => currentState().finance, commit, actor: ctx.actor, reference });
+    mountAttachments(body, title.id, ctx.attachments);
     const notifiedMovement = body.querySelector('[data-notified-movement]');
     notifiedMovement?.focus({ preventScroll: true });
     notifiedMovement?.scrollIntoView({ block: 'center' });

@@ -113,6 +113,22 @@ CREATE TABLE IF NOT EXISTS sl_demo_recurrence_emission (
     PRIMARY KEY (competence, payer_id)
 );
 
+CREATE TABLE IF NOT EXISTS sl_demo_collection_event (
+    id text PRIMARY KEY,
+    position integer NOT NULL CHECK (position >= 0),
+    payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object' AND payload ->> 'id' = id),
+    title_id text GENERATED ALWAYS AS (payload ->> 'titleId') STORED NOT NULL REFERENCES sl_demo_title(id)
+);
+
+CREATE TABLE IF NOT EXISTS sl_demo_movement_attachment (
+    movement_id text PRIMARY KEY REFERENCES sl_demo_movement(id),
+    file_name text NOT NULL CHECK (char_length(file_name) BETWEEN 1 AND 180),
+    media_type text NOT NULL CHECK (media_type IN ('application/pdf', 'image/png', 'image/jpeg')),
+    data bytea NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 2097152),
+    uploaded_by text NOT NULL,
+    uploaded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
 -- A API FastAPI usa a conexão do proprietário das tabelas. A Data API não tem políticas de acesso.
 ALTER TABLE sl_demo_revision ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_client ENABLE ROW LEVEL SECURITY;
@@ -125,3 +141,5 @@ ALTER TABLE sl_demo_movement ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_audit ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_recurrence ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_recurrence_emission ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sl_demo_collection_event ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sl_demo_movement_attachment ENABLE ROW LEVEL SECURITY;

@@ -30,6 +30,19 @@
 .paper-signatures { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 38px; break-inside: avoid; }
 .paper-signature { display: grid; align-content: start; width: min(100%, 260px); padding-block-start: 6px; border-block-start: 1px solid #526079; }
 .paper-signature small { color: #4b5870; }
+.paper-statement-note { padding-block: 9px; border-block: 1px solid #dfe5f0; color: #4b5870; font-size: .875rem; }
+.paper-statement-note p + p { margin-top: 6px; }
+.paper-statement-entries { margin: 0; padding: 0; list-style: none; }
+.paper-statement-entries li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 38%);
+  gap: 10px;
+  padding-block: 8px;
+  border-block-end: 1px solid #dfe5f0;
+  break-inside: avoid;
+}
+.paper-statement-entries small { display: block; color: #4b5870; }
+.paper-statement-value { text-align: end; font-variant-numeric: tabular-nums; }
 
 @media screen and (max-width: 520px) {
   .paper-fields > div { grid-template-columns: 1fr; gap: 0; }

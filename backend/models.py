@@ -112,6 +112,25 @@ class Audit(Record):
     reason: Note = ''
 
 
+class CollectionEvent(Record):
+    titleId: RecordId
+    status: Literal['contacted', 'noResponse', 'promised']
+    note: Note
+    promiseDate: ISODate | None = None
+    nextContactDate: ISODate | None = None
+    author: Label
+    createdAt: Timestamp
+    authorUserId: RecordId | None = None
+
+    @model_validator(mode='after')
+    def validate_promise(self):
+        if self.status == 'promised' and not self.promiseDate:
+            raise ValueError('Informe a data prometida para o pagamento.')
+        if self.status != 'promised' and self.promiseDate:
+            raise ValueError('A data de pagamento requer uma promessa de pagamento.')
+        return self
+
+
 class OperationEvent(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid')
     description: Label
@@ -181,6 +200,7 @@ class Finance(BaseModel):
     titles: Annotated[list[Title], Field(max_length=MaxList)]
     settlements: Annotated[list[Movement], Field(max_length=MaxList)]
     audit: Annotated[list[Audit], Field(max_length=MaxList * 3)]
+    collectionEvents: Annotated[list[CollectionEvent], Field(max_length=MaxList)] = Field(default_factory=list)
 
 
 class Operations(BaseModel):
@@ -217,6 +237,10 @@ class Snapshot(BaseModel):
         titles = index_records(self.finance.titles)
         movements = index_records(self.finance.settlements)
         index_records(self.finance.audit)
+        for event in index_records(self.finance.collectionEvents).values():
+            title = titles.get(event.titleId)
+            if not title or title.direction != 'receber':
+                raise ValueError('Contato de cobrança sem lançamento a receber válido.')
 
         for process in processes.values():
             index_records(process.checklist)

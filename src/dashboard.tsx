@@ -5,6 +5,7 @@ import { financeOverview, listMovements, localDate, money, monthRange, shortDate
 import { operationSummary } from './operations.js';
 import { dateLabel, titleCase } from './shared.js';
 import { icon } from './icons.js';
+import { dailyFinanceQueue } from './daily-finance-queue.js';
 
 export type Query = { start: string; end: string; reference: string; accountId: string };
 type Summary = ReturnType<typeof financeOverview>;
@@ -250,8 +251,43 @@ function AttentionRow({ label, late = false, onClick, children }: {
   </button>;
 }
 
-function Attention({ finance, agenda, today, query, accountName, navigate }: {
+function DailyFinanceQueue({ queue, today, navigate, showScope }: {
+  queue: ReturnType<typeof dailyFinanceQueue>; today: string; navigate: Navigate; showScope: boolean;
+}) {
+  const groups = [
+    { id: 'promises', label: 'Promessas de pagamento', dateLabel: 'Promessa para', items: queue.promises },
+    { id: 'contacts', label: 'Retornos de cobrança', dateLabel: 'Retorno em', items: queue.contacts },
+    { id: 'receipts', label: 'Recebimentos a conferir', dateLabel: 'Baixa em', items: queue.receipts },
+  ].filter(group => group.items.length);
+
+  return <div className="attention-queue">
+    <h3>Pendências do dia</h3>
+    {showScope && <p className="attention-context">Hoje · Todas as contas</p>}
+    {groups.length ? <div className="attention-queue-groups">
+      {groups.map(group => <details className="attention-queue-group" key={group.id}>
+        <summary>
+          <span>{group.label}</span><strong className="attention-queue-count">{group.items.length}</strong>
+          <Icon name="chevron-down" size={16} />
+        </summary>
+        <ul aria-label={group.label}>
+          {group.items.map(item => <li key={item.id}>
+            <AttentionRow label={item.party} late={!item.movementId && item.date < today} onClick={() => navigate('financeiro', {
+              titleId: item.titleId, ...(item.movementId ? { movementId: item.movementId, view: 'activity' } : { view: 'receivable' }),
+            })}>
+              <span className="attention-queue-description">{item.description}</span>
+              <span>{group.dateLabel} {item.date.slice(0, 4) === today.slice(0, 4) ? shortDate(item.date) : dateLabel(item.date, { dateStyle: 'short' })}</span>
+              <span>{money(item.amount)}{item.movementId ? '' : ' em aberto'}</span>
+            </AttentionRow>
+          </li>)}
+        </ul>
+      </details>)}
+    </div> : <p className="attention-empty">Nenhuma promessa, retorno ou conferência pendente.</p>}
+  </div>;
+}
+
+function Attention({ finance, agenda, today, query, accountName, navigate, queue }: {
   finance: Summary | null; agenda: AgendaSummary; today: string; query: Query; accountName?: string; navigate: Navigate;
+  queue: ReturnType<typeof dailyFinanceQueue> | null;
 }) {
   const atToday = query.reference === today;
   const financeScope = [!atToday && `Posição em ${shortDate(query.reference)}`, accountName].filter(Boolean).join(' · ');
@@ -285,6 +321,7 @@ function Attention({ finance, agenda, today, query, accountName, navigate }: {
         {agenda.overdue === 0 && agenda.dueToday === 0 && <p className="attention-empty">Nenhum prazo em atraso ou para hoje.</p>}
       </div>
     </div>
+    {queue && <DailyFinanceQueue queue={queue} today={today} navigate={navigate} showScope={Boolean(financeScope)} />}
   </section>;
 }
 
@@ -313,13 +350,14 @@ export function Overview({ state, navigate, canAccessFinance, canEditFinance, qu
   const summary = canAccessFinance ? financeOverview(state.finance, query) : null;
   const today = localDate();
   const agenda = operationSummary(state.operations, today);
+  const queue = canAccessFinance ? dailyFinanceQueue(state.finance, today) : null;
   const accountName = state.finance.accounts.find(account => account.id === query.accountId)?.name;
   return <>
     <div className="page-heading">
       <div><h1>Visão geral</h1><p>{canAccessFinance ? 'Acompanhe o caixa e os vencimentos do escritório.' : 'Acompanhe os atendimentos e prazos do escritório.'}</p></div>
       {canEditFinance && <button className="button button-primary" onClick={() => navigate('financeiro', { create: true })}><Icon name="plus" size={19} />Novo lançamento</button>}
     </div>
-    <Attention finance={summary} agenda={agenda} today={today} query={query} accountName={accountName} navigate={navigate} />
+    <Attention finance={summary} agenda={agenda} today={today} query={query} accountName={accountName} navigate={navigate} queue={queue} />
     {summary && <>
       <FilterBar query={query} onChange={setQuery} accounts={state.finance.accounts} />
       <CashCards summary={summary} query={query} navigate={navigate} />

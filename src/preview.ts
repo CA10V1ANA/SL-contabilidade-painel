@@ -1,6 +1,7 @@
 import { createFinanceDemo, localDate } from './finance.js';
 import { createOperations } from './operations.js';
 import { createRecurrencePreview } from './recurrence-preview';
+import { createDemoAttachments } from './attachments';
 import type { DemoState, Envelope } from './app';
 
 function exampleData(): DemoState {
@@ -10,6 +11,7 @@ function exampleData(): DemoState {
 
 export function createPreviewStore() {
   let current = { revision: 0, state: exampleData() };
+  const attachments = createDemoAttachments(() => current.state.finance);
   function replace(state: DemoState) {
     current = { revision: current.revision + 1, state };
     return current;
@@ -17,10 +19,12 @@ export function createPreviewStore() {
   const { pruneRecurrences, ...recurrences } = createRecurrencePreview(() => current, replace);
   return {
     ...recurrences,
+    attachments: attachments.access,
     read: (): Envelope => current,
     update(edit: (state: DemoState) => DemoState): Envelope {
       const next = edit(current.state);
       pruneRecurrences(next);
+      attachments.prune(next.finance);
       return replace(next);
     },
   };
@@ -49,6 +53,7 @@ export function removePreviewRecord(state: DemoState, group: PreviewGroup, id: s
     operations: { ...operations, clients, processes, tasks },
     finance: {
       ...finance, titles,
+      collectionEvents: (finance.collectionEvents ?? []).filter(event => titleIds.has(event.titleId)),
       settlements: finance.settlements.filter((movement: TitleReference) => titleIds.has(movement.titleId)),
       audit: finance.audit.filter((event: TitleReference) => titleIds.has(event.titleId))
         .map(event => event.replacementTitleId && !titleIds.has(event.replacementTitleId)

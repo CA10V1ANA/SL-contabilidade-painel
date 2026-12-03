@@ -2,6 +2,7 @@ import { money } from './finance.js';
 import { icon } from './icons.js';
 import { dateLabel, escapeHtml as escape, showSessionDialog } from './shared.js';
 import { notifyAction } from './action-feedback.js';
+import { buildCompanyStatement } from './company-statement.js';
 import paperStylesUrl from './document-paper.css?url&no-inline';
 import './business-documents.css';
 
@@ -148,5 +149,51 @@ export function openSettlementReceipt({ title, settlement, serviceName, isPrevie
         ['Lançamento', title.id], ['Identificador da baixa', settlement.id],
       ])}</section>
       <div class="paper-signatures">${signature(incoming ? 'Assinatura da SL' : 'Assinatura do recebedor', payee)}</div>`,
+  });
+}
+
+function statementStatus(title) {
+  if (title.cancellation) return title.cancellation.replacementTitleId ? 'Substituída' : 'Cancelada';
+  if (!title.remaining) return 'Recebida';
+  if (title.partial) return title.overdue ? 'Parcial · vencida' : 'Parcial';
+  return title.overdue ? 'Vencida' : 'Em aberto';
+}
+
+function statementEntries(entries, empty) {
+  if (!entries.length) return `<p>${escape(empty)}</p>`;
+  return `<ul class="paper-statement-entries" role="list">${entries.map(({ description, detail, amount }) =>
+    `<li><div><strong>${escape(description)}</strong><small>${escape(detail)}</small></div>
+      <strong class="paper-statement-value">${escape(money(amount))}</strong></li>`).join('')}</ul>`;
+}
+
+export function openCompanyStatement({ client, finance, start, end, payer, isPreview, signal }) {
+  const statement = buildCompanyStatement(finance, client.id, { start, end });
+  const date = (value) => dateLabel(value, { dateStyle: 'short' });
+  const charges = statement.charges.map(title => ({
+    description: title.description,
+    detail: `Vencimento ${date(title.dueDate)} · ${statementStatus(title)} · ${title.id}`,
+    amount: title.amount,
+  }));
+  const movements = statement.movements.map(movement => ({
+    description: movement.description,
+    detail: `${movement.kind === 'reversal' ? 'Estorno' : 'Recebimento'} em ${date(movement.date)} · ${movement.titleId}`,
+    amount: movement.kind === 'reversal' ? -movement.amount : movement.amount,
+  }));
+  openDocument({
+    title: 'Extrato da empresa',
+    marker: 'Demonstrativo de cobranças da SL',
+    isPreview,
+    signal,
+    content: `
+      <section><h2>${escape(client.legalName || client.name)}</h2>${fields([
+        ['CNPJ', client.cnpj], ['Período', `${date(start)} a ${date(end)}`],
+        ['Saldo em aberto em ' + date(statement.reference), money(statement.outstanding)],
+        ['Cobranças no período', money(statement.charged)], ['Recebimentos líquidos no período', money(statement.netReceived)],
+      ])}</section>
+      <section class="paper-statement-note"><p>As cobranças aparecem pelo vencimento. O total exclui as canceladas e substituídas. Os recebimentos e estornos aparecem pela data efetiva. O saldo em aberto inclui cobranças fora do período.</p>
+        ${payer ? `<p>As mensalidades centralizadas em <strong>${escape(payer.name)}</strong> constam no extrato da pagadora.</p>` : ''}
+      </section>
+      <section><h2>Cobranças por vencimento</h2>${statementEntries(charges, 'Nenhuma cobrança com vencimento neste período.')}</section>
+      <section><h2>Recebimentos e estornos</h2>${statementEntries(movements, 'Nenhum recebimento ou estorno neste período.')}</section>`,
   });
 }

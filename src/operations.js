@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import { escapeHtml as esc, showSessionDialog } from './shared.js';
-import { companyFinanceSummary, hasActiveTitle, localDate, money, resolveBillingPayer, shortDate } from './finance.js';
+import { companyFinanceSummary, hasActiveTitle, localDate, money, monthRange, resolveBillingPayer, shortDate } from './finance.js';
 import { activeProcesses, agendaRows } from './agenda.js';
 import { notifyAction } from './action-feedback.js';
 
@@ -284,6 +284,7 @@ function clientFinancePanel(ctx, client) {
     (payer && payer.id !== client.id ? '<p class="ops-finance-payer">As mensalidades do grupo aparecem na ficha de ' + link(payer.name, 'client-detail', payer.id) + '.</p>' :
       client.billingCompanyId ? '<p class="ops-finance-payer">Empresa pagadora indisponível.</p>' : '') +
     '<div class="ops-panel-actions">' + action('Ver cobranças', 'client-finance', client.id, true) +
+      action('Extrato da empresa', 'client-statement', client.id) +
       (payer ? action('Ver mensalidades', 'client-recurrences', payer.id) : '') + '</div>' +
     '</section>';
 }
@@ -870,6 +871,27 @@ function addTask(ctx) {
     });
 }
 
+function companyStatement(ctx, client) {
+  if (!client || ctx.canAccessFinance === false) return;
+  const { start, end } = monthRange(localDate());
+  openForm(ctx, 'Extrato da empresa', 'Escolha o período do demonstrativo de cobranças e recebimentos.',
+    stringField('start', 'Data inicial', start, { type: 'date', required: true }) +
+    stringField('end', 'Data final', end, { type: 'date', required: true }),
+    'Gerar extrato', async (period) => {
+      if (period.start > period.end) return 'A data final precisa ser igual ou posterior à inicial.';
+      const { operations, finance } = ctx.getState?.() ?? ctx.state;
+      const payer = resolveBillingPayer(operations.clients, client.id);
+      return () => ctx.openCompanyStatement({
+        client, finance, ...period, payer: payer?.id !== client.id ? payer : undefined,
+        isPreview: ctx.isPreview, signal: ctx.dialogSession.signal,
+      });
+    }, form => {
+      const minimum = () => { form.elements.end.min = form.elements.start.value; };
+      form.elements.start.addEventListener('input', minimum);
+      minimum();
+    });
+}
+
 async function toggleTask(ctx, id) {
   let message;
   await editOperations(ctx, current => {
@@ -904,6 +926,7 @@ async function handleAction(area, ctx, button) {
     case 'client-title': ctx.navigate('financeiro', { titleId: id, view: 'receivable' }); break;
     case 'client-movement': ctx.navigate('financeiro', { titleId: id, movementId: button.dataset.movement, view: 'activity' }); break;
     case 'client-recurrences': ctx.navigate('financeiro', { clientId: id, view: 'recurrences' }); break;
+    case 'client-statement': companyStatement(ctx, clients.find(entry => entry.id === id)); break;
     case 'back-services': ctx.navigate('servicos'); break;
     case 'process-detail': ctx.navigate('servicos', { processId: id }); break;
     case 'back-agenda': ctx.navigate('agenda'); break;
