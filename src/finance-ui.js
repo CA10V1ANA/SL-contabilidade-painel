@@ -4,11 +4,13 @@ import {
 } from './finance.js';
 import { WorkspaceConflict } from './api';
 import { openSettlementReceipt } from './business-documents.js';
+import { mountRecurrences } from './recurrences-ui.js';
 import { icon } from './icons.js';
 import { escapeHtml as e } from './shared.js';
 
 const tabs = [
   ['receivable', 'Cobranças de clientes'],
+  ['recurrences', 'Mensalidades'],
   ['payable', 'Contas a pagar'],
   ['activity', 'Movimentações'],
   ['accounts', 'Contas'],
@@ -213,6 +215,13 @@ export function mountFinance(root, ctx) {
     const scopedProcess = processes.find(process => process.id === scope.serviceId);
 
     nav.innerHTML = tabs.map(([key, label]) => `<button type="button" class="fin-tab" data-tab="${key}" aria-pressed="${view === key}">${label}</button>`).join('');
+    const newTitle = root.querySelector('[data-new-title]');
+    if (newTitle) newTitle.hidden = view === 'recurrences';
+    if (view === 'recurrences') {
+      content.classList.remove('fin-view--accounts');
+      mountRecurrences(content, ctx, { scope, canWrite, amountInCents, inputAmount });
+      return;
+    }
     if (view === 'accounts') {
       const accountRows = finance.accounts.map(account => `<tr><td><strong>${e(account.name)}</strong></td><td>${e(account.openingDate.split('-').reverse().join('/'))}</td>
         <td class="fin-num">${account.openingBalance == null ? 'Desconhecido' : money(account.openingBalance)}</td></tr>`).join('');
@@ -714,6 +723,10 @@ export function mountFinance(root, ctx) {
   nav.addEventListener('click', event => {
     const tab = event.target.closest('[data-tab]');
     if (!tab || (tab.dataset.tab === view && !scope.metric && !isReceiptScope())) return;
+    if (tab.dataset.tab === 'recurrences' || view === 'recurrences') {
+      ctx.navigate('financeiro', { view: tab.dataset.tab });
+      return;
+    }
     view = tab.dataset.tab;
     scope = { reference, accountId: scope.accountId };
     render();

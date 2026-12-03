@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import secrets
+from asyncio import gather
 from http.cookies import SimpleCookie
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
@@ -40,6 +41,7 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
             self.addCleanup(initialize.cache_clear)
 
     async def request(self, method, path, payload=None, cookie='', origin='https://painel.example'):
+        path, _, query = path.partition('?')
         request_headers = {
             'host': 'painel.example', 'x-sl-request': '1', 'sec-fetch-site': 'same-origin',
             'content-type': 'application/json',
@@ -49,7 +51,7 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         if origin:
             request_headers['origin'] = origin
         scope = {
-            'type': 'http', 'scheme': 'https', 'path': path, 'method': method, 'query_string': b'',
+            'type': 'http', 'scheme': 'https', 'path': path, 'method': method, 'query_string': query.encode(),
             'client': ('127.0.0.1', 12345), 'http_version': '1.1',
             'headers': [(k.encode(), v.encode()) for k, v in request_headers.items()],
         }
@@ -160,3 +162,53 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.request('GET', '/api/users', cookie=self.session_cookie(headers)))[0], 200)
         self.assertEqual((await self.request('POST', '/api/auth/logout', cookie=admin))[0], 204)
         self.assertEqual((await self.request('GET', '/api/demo', cookie=admin))[0], 401)
+
+    async def test_recurrence_batch_is_atomic_and_cannot_be_issued_twice(self):
+        first = auth.Identity(name='Conta fictícia', email='admin@example.com', password='M3d1r-R0cha-Azul!')
+        administrator, _token = auth.create_first_admin(first)
+        seeded = database.seed_empty_snapshot(generate_snapshot())
+        admin = await self.login(first.email, first.password)
+        with database.connect() as connection:
+            competence, = connection.execute("SELECT to_char(clock_timestamp() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM')").fetchone()
+        path = '/api/demo/recurrences'
+        preview_path = f'{path}/preview?competence={competence}'
+        payload = {
+            'revision': seeded['revision'], 'description': 'Honorários mensais', 'amount': 50_000,
+            'accountId': 'principal', 'dueDay': 31, 'startMonth': competence, 'active': True,
+        }
+        self.assertEqual((await self.request('GET', path))[0], 401)
+        self.assertEqual((await self.request('PUT', f'{path}/brisa', payload, admin))[0], 422)
+        self.assertEqual((await self.request('PUT', f'{path}/aurora', payload, admin, origin=''))[0], 403)
+        status, configured, _ = await self.request('PUT', f'{path}/aurora', payload, admin)
+        self.assertEqual(status, 200, configured)
+        self.assertEqual(configured['rules'][0]['payerId'], 'aurora')
+
+        status, preview, _ = await self.request('GET', preview_path, cookie=admin)
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview['rows'][0]['status'], 'ready')
+        batch = {'revision': preview['revision'], 'competence': competence, 'payerIds': ['aurora']}
+        invalid_batch = {**batch, 'payerIds': ['aurora', 'brisa']}
+        self.assertEqual((await self.request('POST', f'{path}/generate', invalid_batch, admin))[0], 422)
+        self.assertEqual((await self.request('GET', preview_path, cookie=admin))[1], preview)
+
+        first_write, second_write = await gather(*(
+            self.request('POST', f'{path}/generate', batch, admin) for _ in range(2)
+        ))
+        self.assertEqual(sorted([first_write[0], second_write[0]]), [200, 409])
+        generated = (first_write if first_write[0] == 200 else second_write)[1]
+        finance = generated['state']['finance']
+        [title] = [title for title in finance['titles'] if title.get('origin') == database.RECURRENCE_ORIGIN]
+        self.assertEqual((title['clientId'], title['amount'], title['authorUserId']), ('aurora', 50_000, str(administrator.id)))
+        self.assertEqual(len(finance['settlements']), len(seeded['state']['finance']['settlements']))
+        finance['audit'].append({
+            'id': str(uuid4()), 'titleId': title['id'], 'action': 'title-cancelled', 'author': administrator.name,
+            'reason': 'Cancelamento de teste', 'date': title['issuedDate'], 'createdAt': title['createdAt'],
+        })
+        status, cancelled, _ = await self.request('PUT', '/api/demo/finance', {
+            'revision': generated['revision'], 'data': finance,
+        }, admin)
+        self.assertEqual(status, 200, cancelled)
+        status, after_cancel, _ = await self.request('GET', preview_path, cookie=admin)
+        self.assertEqual(status, 200, after_cancel)
+        self.assertEqual((after_cancel['rows'][0]['status'], after_cancel['rows'][0]['titleId']), ('issued', title['id']))
+        self.assertEqual((await self.request('POST', f'{path}/generate', {**batch, 'revision': cancelled['revision']}, admin))[0], 422)

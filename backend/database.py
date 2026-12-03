@@ -13,6 +13,7 @@ from .models import Snapshot, normalize_label
 
 DEFAULT_DATABASE_URL = 'postgresql://sl_painel:sl_demo_local@127.0.0.1:5433/sl_contabilidade'
 SCHEMA = Path(__file__).with_name('schema.sql')
+RECURRENCE_ORIGIN = 'Mensalidade recorrente'
 
 OPERATIONS_TABLES = {
     'clients': 'sl_demo_client',
@@ -128,7 +129,7 @@ def _protect_financial_history(previous: dict, state: dict):
                 raise ImmutableHistory('Mantenha os registros financeiros anteriores e use o estorno para corrigir baixas.')
 
 
-def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str, timestamp: str):
+def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str, timestamp: str, *, recurrence=False):
     account_names = {normalize_label(account['name']) for account in previous['accounts']}
     for account in requested['accounts'][len(previous['accounts']):]:
         name = normalize_label(account['name'])
@@ -137,6 +138,11 @@ def _stamp_finance(previous: dict, requested: dict, user_id: str, user_name: str
         account_names.add(name)
 
     old_titles = {record['id'] for record in previous['titles']}
+    if not recurrence and any(
+        record['id'] not in old_titles and record.get('origin') == RECURRENCE_ORIGIN
+        for record in requested['titles']
+    ):
+        raise InvalidSnapshot('Use a revisão do lote para gerar mensalidades recorrentes.')
     cancelled_titles = {event['titleId'] for event in previous['audit'] if event['action'] == 'title-cancelled'}
     for event in requested['audit'][len(previous['audit']):]:
         if event['action'] == 'title-cancelled' and (
@@ -268,6 +274,14 @@ def _locked_state(connection, revision):
     return state or _empty_state()
 
 
+def _advance_revision(connection):
+    revision, = connection.execute('''
+        UPDATE sl_demo_revision SET revision = revision + 1, updated_at = now()
+        WHERE singleton RETURNING revision
+    ''').fetchone()
+    return revision
+
+
 def _persist_snapshot(connection, revision, previous, state):
     try:
         Snapshot.model_validate(state)
@@ -282,11 +296,7 @@ def _persist_snapshot(connection, revision, previous, state):
         for name, table in tables.items():
             _save_records(connection, table, previous[section][name], state[section][name])
 
-    new_revision, = connection.execute('''
-        UPDATE sl_demo_revision SET revision = revision + 1, updated_at = now()
-        WHERE singleton RETURNING revision
-    ''').fetchone()
-    return {'revision': new_revision, 'state': state}
+    return {'revision': _advance_revision(connection), 'state': state}
 
 
 def save_section(

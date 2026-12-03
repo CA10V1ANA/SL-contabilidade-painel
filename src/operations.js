@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import { escapeHtml as esc, showSessionDialog } from './shared.js';
-import { hasActiveTitle } from './finance.js';
+import { companyFinanceSummary, hasActiveTitle, localDate, money, resolveBillingPayer, shortDate } from './finance.js';
 import { activeProcesses, agendaRows } from './agenda.js';
 
 const stages = {
@@ -259,6 +259,33 @@ function hasTitle(ctx, filters) {
   return hasActiveTitle(ctx.state.finance, filters);
 }
 
+function clientFinancePanel(ctx, client) {
+  const today = localDate();
+  const { outstanding, overdue, next, latest } = companyFinanceSummary(ctx.state.finance, client.id, today);
+  const payer = resolveBillingPayer(ctx.state.operations.clients, client.id);
+  const value = (label, content) => '<div><dt>' + label + '</dt><dd>' + content + '</dd></div>';
+  const link = (label, kind, id, purpose = '', movementId = '') =>
+    '<button type="button" class="ops-finance-link" data-action="' + kind + '" data-id="' + esc(id) + '"' +
+    (purpose ? ' aria-label="' + esc(purpose + ' · ' + label) + '"' : '') +
+    (movementId ? ' data-movement="' + esc(movementId) + '"' : '') + '>' + esc(label) + '</button>';
+  const amount = (total, kind, empty, purpose) => total ? link(money(total), kind, client.id, purpose) :
+    '<strong>' + money(0) + '</strong><small>' + empty + '</small>';
+  return '<section class="panel ops-panel" aria-label="Resumo financeiro">' +
+    sectionHeading('Resumo financeiro', 'Posição em ' + today.split('-').reverse().join('/'), action('Ver financeiro', 'client-finance', client.id)) +
+    '<dl class="ops-finance-summary">' +
+      value('Em aberto', amount(outstanding, 'client-open', 'Nenhuma cobrança em aberto', 'Ver cobranças em aberto')) +
+      value('Vencido', amount(overdue, 'client-overdue', 'Nenhuma cobrança vencida', 'Ver cobranças vencidas')) +
+      value('Próximo vencimento', next ? link(money(next.remaining), 'client-title', next.id, 'Ver próximo vencimento') +
+        '<small>' + esc(shortDate(next.dueDate)) + ' · ' + esc(next.description) + '</small>' : '<small>Nenhum vencimento próximo</small>') +
+      value('Último recebimento', latest ? link(money(latest.amount), 'client-movement', latest.titleId, 'Ver último recebimento', latest.id) +
+        '<small>' + esc(latest.date.split('-').reverse().join('/')) + '</small>' : '<small>Nenhum recebimento registrado</small>') +
+    '</dl>' +
+    (payer && payer.id !== client.id ? '<p class="ops-finance-payer">As mensalidades do grupo aparecem na ficha de ' + link(payer.name, 'client-detail', payer.id) + '.</p>' :
+      client.billingCompanyId ? '<p class="ops-finance-payer">Empresa pagadora indisponível.</p>' : '') +
+    (payer ? '<div class="ops-panel-actions">' + action('Ver mensalidades', 'client-recurrences', payer.id) + '</div>' : '') +
+    '</section>';
+}
+
 function renderClient(area, ctx, client) {
   const { clients, processes } = ctx.state.operations;
   const related = processes.filter(process => process.clientId === client.id);
@@ -283,14 +310,12 @@ function renderClient(area, ctx, client) {
       '<div class="ops-heading-actions">' + action('Gerar contrato', 'client-agreement', client.id) +
         action('Editar cadastro', 'edit-client', client.id, true) + '</div>') +
     identity + billing + '</section>' +
-    '<div class="ops-columns"><section class="panel ops-panel">' +
+    (ctx.canAccessFinance === false ? '' : clientFinancePanel(ctx, client)) +
+    '<section class="panel ops-panel">' +
     sectionHeading('Atendimentos', pending.length + (pending.length === 1 ? ' item pendente no checklist' : ' itens pendentes nos checklists'), action('Novo atendimento', 'new-process', client.id)) +
     (related.length ? '<ul class="ops-related">' + related.map(process => '<li><div><strong>' + esc(process.title) + '</strong><small>' + esc(process.nextAction) + '</small></div>' +
       stageBadge(process.status) + action('Abrir', 'process-detail', process.id) + '</li>').join('') + '</ul>' :
       '<p class="ops-empty">Nenhum atendimento vinculado.</p>') + '</section>' +
-    (ctx.canAccessFinance === false ? '' : '<section class="panel ops-panel">' +
-      sectionHeading('Financeiro', hasTitle(ctx, { clientId: client.id }) ? 'Cobranças vinculadas ao cadastro.' : 'Consulte as cobranças e movimentações da empresa.') +
-      action('Ver financeiro', 'client-finance', client.id, true) + '</section>') + '</div>' +
     '<section class="panel ops-panel">' + sectionHeading('Histórico', 'Atualizações do cadastro e dos atendimentos.') + auditList(activity) + '</section>';
 }
 
@@ -852,6 +877,11 @@ async function handleAction(area, ctx, button) {
     case 'back-clients': ctx.navigate('clientes'); break;
     case 'client-detail': ctx.navigate('clientes', { clientId: id }); break;
     case 'client-finance': ctx.navigate('financeiro', { clientId: id }); break;
+    case 'client-open': ctx.navigate('financeiro', { clientId: id, view: 'receivable', status: 'em-aberto' }); break;
+    case 'client-overdue': ctx.navigate('financeiro', { clientId: id, metric: 'overdueReceivable' }); break;
+    case 'client-title': ctx.navigate('financeiro', { titleId: id, view: 'receivable' }); break;
+    case 'client-movement': ctx.navigate('financeiro', { titleId: id, movementId: button.dataset.movement, view: 'activity' }); break;
+    case 'client-recurrences': ctx.navigate('financeiro', { clientId: id, view: 'recurrences' }); break;
     case 'back-services': ctx.navigate('servicos'); break;
     case 'process-detail': ctx.navigate('servicos', { processId: id }); break;
     case 'back-agenda': ctx.navigate('agenda'); break;

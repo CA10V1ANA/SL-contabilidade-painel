@@ -94,6 +94,25 @@ BEGIN
     END IF;
 END $$;
 
+CREATE TABLE IF NOT EXISTS sl_demo_recurrence (
+    payer_id text PRIMARY KEY REFERENCES sl_demo_client(id),
+    description text NOT NULL CHECK (length(trim(description)) BETWEEN 1 AND 120),
+    amount bigint NOT NULL CHECK (amount BETWEEN 1 AND 9007199254740991),
+    account_id text NOT NULL REFERENCES sl_demo_account(id),
+    due_day smallint NOT NULL CHECK (due_day BETWEEN 1 AND 31),
+    start_month text NOT NULL CHECK (start_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
+    active boolean NOT NULL,
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sl_demo_recurrence_emission (
+    payer_id text NOT NULL REFERENCES sl_demo_recurrence(payer_id),
+    competence text NOT NULL CHECK (competence ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
+    title_id text NOT NULL UNIQUE REFERENCES sl_demo_title(id),
+    PRIMARY KEY (competence, payer_id)
+);
+
 -- A API FastAPI usa a conexão do proprietário das tabelas. A Data API não tem políticas de acesso.
 ALTER TABLE sl_demo_revision ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_client ENABLE ROW LEVEL SECURITY;
@@ -104,3 +123,5 @@ ALTER TABLE sl_demo_account ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_title ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_movement ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_audit ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sl_demo_recurrence ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sl_demo_recurrence_emission ENABLE ROW LEVEL SECURITY;

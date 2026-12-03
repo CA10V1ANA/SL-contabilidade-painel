@@ -1,5 +1,6 @@
 import { createFinanceDemo, localDate } from './finance.js';
 import { createOperations } from './operations.js';
+import { createRecurrencePreview } from './recurrence-preview';
 import type { DemoState, Envelope } from './app';
 
 function exampleData(): DemoState {
@@ -9,11 +10,18 @@ function exampleData(): DemoState {
 
 export function createPreviewStore() {
   let current = { revision: 0, state: exampleData() };
+  function replace(state: DemoState) {
+    current = { revision: current.revision + 1, state };
+    return current;
+  }
+  const { pruneRecurrences, ...recurrences } = createRecurrencePreview(() => current, replace);
   return {
+    ...recurrences,
     read: (): Envelope => current,
     update(edit: (state: DemoState) => DemoState): Envelope {
-      current = { revision: current.revision + 1, state: edit(current.state) };
-      return current;
+      const next = edit(current.state);
+      pruneRecurrences(next);
+      return replace(next);
     },
   };
 }

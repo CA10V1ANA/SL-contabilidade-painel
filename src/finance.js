@@ -212,6 +212,30 @@ export function listMovements(finance, filters = {}) {
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }
 
+export function companyFinanceSummary(finance, clientId, reference = localDate()) {
+  const filters = { clientId, direction: 'receber', reference };
+  const open = listTitles(finance, { ...filters, status: 'em-aberto' });
+  const latest = listMovements(finance, filters).find(entry => entry.kind === 'settlement' && !entry.reversed);
+  return {
+    outstanding: open.reduce((total, title) => total + title.remaining, 0),
+    overdue: open.reduce((total, title) => total + (title.overdue ? title.remaining : 0), 0),
+    next: open.find(title => !title.overdue),
+    latest,
+  };
+}
+
+export function resolveBillingPayer(clients, clientId) {
+  const byId = new Map(clients.map(client => [client.id, client]));
+  const visited = new Set();
+  let client = byId.get(clientId);
+  while (client && client.status !== 'archived' && !visited.has(client.id)) {
+    if (!client.billingCompanyId) return client;
+    visited.add(client.id);
+    client = byId.get(client.billingCompanyId);
+  }
+  return undefined;
+}
+
 export function listAudit(finance, filters = {}) {
   const { start, end, reference = localDate() } = filters;
   const query = textKey(filters.query);

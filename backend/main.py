@@ -8,11 +8,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import database
+from . import database, recurrences
 from .auth import PublicUser, get_current_user, initialize_auth, recheck_user_for_access, require_same_origin, router as auth_router
 from .documents import router as documents_router
 from .http_security import ApiSecurityMiddleware
-from .models import FinanceWrite, OperationsWrite
+from .models import FinanceWrite, OperationsWrite, RecordId
 
 api_docs = getenv('SL_ENABLE_API_DOCS') == '1' and getenv('VERCEL') != '1' and getenv('SL_SECURE_COOKIES') != '1'
 app = FastAPI(
@@ -42,6 +42,12 @@ def can_write_finance(user: Actor) -> PublicUser:
 def can_write_operations(user: Actor) -> PublicUser:
     if user.role not in {'admin', 'operations'}:
         raise HTTPException(status_code=403, detail='Seu perfil não pode alterar dados operacionais.')
+    return user
+
+
+def can_read_finance(user: Actor) -> PublicUser:
+    if user.role == 'operations':
+        raise HTTPException(status_code=403, detail='Seu perfil não pode consultar dados financeiros.')
     return user
 
 
@@ -119,14 +125,18 @@ def read_demo(request: Request, response: Response, user: Actor):
 
 
 def _save_demo_section(section, payload, request, response, user):
+    response.headers['Cache-Control'] = 'no-store'
+    data = payload.data.model_dump(mode='json', exclude_unset=True)
+    snapshot = database.save_section(payload.revision, section, data, authorize=_write_actor(request, user))
+    return scoped_snapshot(snapshot, user)
+
+
+def _write_actor(request: Request, user: PublicUser):
     def authorize(connection):
         current = recheck_user_for_access(connection, request, user)
         return str(current.id), current.name
 
-    response.headers['Cache-Control'] = 'no-store'
-    data = payload.data.model_dump(mode='json', exclude_unset=True)
-    snapshot = database.save_section(payload.revision, section, data, authorize=authorize)
-    return scoped_snapshot(snapshot, user)
+    return authorize
 
 
 @app.put('/api/demo/finance', response_model=SnapshotResult, dependencies=[Depends(require_same_origin)])
@@ -137,3 +147,25 @@ def save_finance(payload: FinanceWrite, request: Request, response: Response, us
 @app.put('/api/demo/operations', response_model=SnapshotResult, dependencies=[Depends(require_same_origin)])
 def save_operations(payload: OperationsWrite, request: Request, response: Response, user: Annotated[PublicUser, Depends(can_write_operations)]):
     return _save_demo_section('operations', payload, request, response, user)
+
+
+@app.get('/api/demo/recurrences')
+def read_recurrences(request: Request, user: Annotated[PublicUser, Depends(can_read_finance)]):
+    return recurrences.read(authorize=lambda connection: recheck_user_for_access(connection, request, user))
+
+
+@app.get('/api/demo/recurrences/preview')
+def preview_recurrences(competence: recurrences.Month, request: Request, user: Annotated[PublicUser, Depends(can_read_finance)]):
+    return recurrences.read(competence=competence, authorize=lambda connection: recheck_user_for_access(connection, request, user))
+
+
+@app.put('/api/demo/recurrences/{payer_id}', dependencies=[Depends(require_same_origin)])
+def save_recurrence(payer_id: RecordId, payload: recurrences.RecurrenceWrite, request: Request,
+                    user: Annotated[PublicUser, Depends(can_write_finance)]):
+    return recurrences.save(payer_id, payload, authorize=_write_actor(request, user))
+
+
+@app.post('/api/demo/recurrences/generate', response_model=SnapshotResult, dependencies=[Depends(require_same_origin)])
+def generate_recurrences(payload: recurrences.RecurrenceBatch, request: Request,
+                         user: Annotated[PublicUser, Depends(can_write_finance)]):
+    return scoped_snapshot(recurrences.generate(payload, authorize=_write_actor(request, user)), user)

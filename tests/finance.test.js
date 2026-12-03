@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addDays, correctTitle, createAccount, createTitle, financeOverview, getTitle, listTitles,
-  localDate, recordSettlement, reverseSettlement,
+  addDays, companyFinanceSummary, correctTitle, createAccount, createTitle, financeOverview, getTitle, listTitles,
+  localDate, recordSettlement, resolveBillingPayer, reverseSettlement,
 } from '../src/finance.js';
 
 function fixture() {
@@ -16,6 +16,30 @@ function fixture() {
   };
   return { finance, account, input, today, openingDate };
 }
+
+test('resumo usa o saldo após as baixas, respeita o vencimento de hoje e não duplica o saldo da pagadora', () => {
+  const { finance, account, input, today } = fixture();
+  const debtor = { id: 'atendida', status: 'active', billingCompanyId: 'grupo' };
+  const group = { id: 'grupo', status: 'active' };
+  assert.equal(resolveBillingPayer([debtor, group], debtor.id), group);
+  assert.equal(resolveBillingPayer([debtor, { ...group, status: 'archived' }], debtor.id), undefined);
+  const bill = createTitle(finance, { ...input, clientId: group.id, dueDate: addDays(today, -1) });
+  const next = createTitle(finance, { ...input, clientId: debtor.id, description: 'Serviço avulso' });
+  const paid = recordSettlement(finance, bill.id, { date: today, amount: 3_000, accountId: account.id });
+  const groupSummary = companyFinanceSummary(finance, group.id, today);
+  assert.equal(groupSummary.outstanding, 7_000);
+  assert.equal(groupSummary.overdue, 7_000);
+  assert.equal(groupSummary.latest.id, paid.id);
+  const companySummary = companyFinanceSummary(finance, debtor.id, today);
+  assert.equal(companySummary.outstanding, 10_000);
+  assert.equal(companySummary.overdue, 0);
+  assert.equal(companySummary.next.id, next.id);
+  assert.equal(companySummary.latest, undefined);
+  reverseSettlement(finance, paid.id, { date: today, reason: 'Registro feito por engano' });
+  const afterReversal = companyFinanceSummary(finance, group.id, today);
+  assert.equal(afterReversal.overdue, 10_000);
+  assert.equal(afterReversal.latest, undefined);
+});
 
 test('conta com saldo desconhecido é distinta de zero e nome duplicado é recusado', () => {
   const { finance, openingDate } = fixture();

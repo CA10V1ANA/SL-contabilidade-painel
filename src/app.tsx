@@ -15,6 +15,7 @@ import { ChangePasswordScreen, Login, PreviewWelcome } from './Login';
 import { AccountDialog, UsersPanel } from './UsersPanel';
 import { createPreviewStore } from './preview';
 import type { PreviewStore } from './preview';
+import type { RecurrenceBatch, RecurrenceGenerate, RecurrenceRules, RecurrenceSave } from './recurrence-preview';
 import { PreviewDataPanel } from './PreviewDataPanel';
 import { Notifications } from './Notifications';
 import { buildNotifications } from './notification-rules.js';
@@ -78,6 +79,13 @@ type ModuleContext = {
   openServiceAgreement: typeof openServiceAgreement;
   getState: () => DemoState;
   updateState: (edit: (state: DemoState) => DemoState) => Promise<void>;
+  recurrences: {
+    read: () => Promise<RecurrenceRules>;
+    save: (payerId: string, body: RecurrenceSave) => Promise<RecurrenceRules>;
+    review: (competence: string) => Promise<RecurrenceBatch>;
+    generate: (body: RecurrenceGenerate) => Promise<Envelope>;
+    apply: (result: Envelope) => void;
+  };
   navigate: Navigate;
 };
 
@@ -264,6 +272,48 @@ function Dashboard(session: DashboardSession) {
     }
   }, [page, onExpired, preview]);
 
+  const recurrences = useMemo<ModuleContext['recurrences']>(() => {
+    const base = '/api/demo/recurrences';
+    async function request<T>(run: () => T | Promise<T>): Promise<T> {
+      try {
+        return await run();
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 401) onExpired?.();
+        throw failure;
+      }
+    }
+    async function write<T>(run: () => T | Promise<T>): Promise<T> {
+      if (saving.current) throw new Error('Aguarde a gravação em andamento.');
+      saving.current = true;
+      try {
+        return await request(run);
+      } finally {
+        saving.current = false;
+      }
+    }
+    return {
+      read: () => request(() => preview ? preview.recurrenceRules() : api<RecurrenceRules>(base)),
+      save: (payerId, body) => write(async () => {
+        const result = preview ? preview.saveRecurrence(payerId, body) :
+          await api<RecurrenceRules>(`${base}/${encodeURIComponent(payerId)}`, { method: 'PUT', body });
+        // Updating a rule leaves the finance and operations snapshots intact.
+        if (connection.current?.revision === body.revision) {
+          connection.current = { ...connection.current, revision: result.revision };
+        }
+        return result;
+      }),
+      review: competence => request(() => preview ? preview.previewRecurrences(competence) :
+        api<RecurrenceBatch>(`${base}/preview?competence=${encodeURIComponent(competence)}`)),
+      generate: body => write(() => preview ? preview.generateRecurrences(body) :
+        api<Envelope>(`${base}/generate`, { method: 'POST', body })),
+      apply: result => {
+        if (connection.current && result.revision < connection.current.revision) return;
+        connection.current = result;
+        setEnvelope(result);
+      },
+    };
+  }, [onExpired, preview]);
+
   useEffect(() => {
     if (notificationsOpen) setNotificationDate(localDate());
     if (preview) return;
@@ -318,8 +368,8 @@ function Dashboard(session: DashboardSession) {
   const context: ModuleContext = useMemo(() => ({
     state, filters, actor: user.name, reference: localDate(), isPreview,
     canEdit: page === 'financeiro' ? canEditFinance : canEditOperations,
-    canEditFinance, canAccessFinance, dialogSession, openServiceAgreement, getState, updateState, navigate,
-  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, dialogSession, getState, updateState, navigate]);
+    canEditFinance, canAccessFinance, dialogSession, openServiceAgreement, getState, updateState, recurrences, navigate,
+  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, dialogSession, getState, updateState, recurrences, navigate]);
   const openAccount = () => accountDialog.current?.showModal();
   const initials = user.name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
 

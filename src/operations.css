@@ -33,6 +33,23 @@
 .ops-heading-actions { justify-content: flex-end; }
 .ops-panel-actions { padding: 0 24px 23px; }
 .ops-panel > .button { margin: 0 24px 23px; width: fit-content; }
+.ops-finance-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: 16px 24px;
+  margin: 0 24px 18px;
+  padding: 16px 0;
+  border-block: 1px solid var(--ops-line);
+  font-variant-numeric: tabular-nums;
+}
+.ops-finance-summary dt { color: var(--ops-muted); font-size: .8125rem; font-weight: 650; }
+.ops-finance-summary dd { margin: 4px 0 0; min-width: 0; overflow-wrap: anywhere; }
+.ops-finance-summary small { display: block; margin-top: 3px; color: var(--ops-muted); font-size: .8125rem; }
+.ops-finance-link { padding: 0; border: 0; background: none; color: var(--ops-blue); font: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.ops-finance-payer { margin: 0 24px 16px; color: var(--ops-muted); font-size: .875rem; }
+@media (max-width: 600px) {
+  .ops-finance-summary, .ops-finance-payer { margin-inline: 16px; }
+}
 
 .ops-toolbar {
   display: flex;
