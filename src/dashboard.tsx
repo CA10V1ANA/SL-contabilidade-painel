@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { CSSProperties, FormEvent } from 'react';
+import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import type { DemoState, Navigate } from './app';
 import { financeOverview, listMovements, localDate, money, monthRange, shortDate } from './finance.js';
 import { operationSummary } from './operations.js';
@@ -238,19 +238,70 @@ function Movements({ state, query, navigate }: { state: DemoState; query: Query;
   </section>;
 }
 
-function Deadlines({ state, reference, navigate }: { state: DemoState; reference: string; navigate: Navigate }) {
-  const summary = operationSummary(state.operations, reference);
+type AgendaSummary = ReturnType<typeof operationSummary>;
+
+function AttentionRow({ label, late = false, onClick, children }: {
+  label: string; late?: boolean; onClick: () => void; children?: ReactNode;
+}) {
+  return <button type="button" className={`attention-row${late ? ' attention-row--late' : ''}`} onClick={onClick}>
+    <Icon name={late ? 'circle-alert' : 'calendar-clock'} size={17} />
+    <span className="attention-row-copy"><strong>{label}</strong>{children && <small>{children}</small>}</span>
+    <Icon name="chevron-right" size={16} />
+  </button>;
+}
+
+function Attention({ finance, agenda, today, query, accountName, navigate }: {
+  finance: Summary | null; agenda: AgendaSummary; today: string; query: Query; accountName?: string; navigate: Navigate;
+}) {
+  const atToday = query.reference === today;
+  const financeScope = [!atToday && `Posição em ${shortDate(query.reference)}`, accountName].filter(Boolean).join(' · ');
+  const overdue = finance?.counts.overdue ?? 0;
+  const due = finance?.counts.dueOnReference ?? 0;
+  return <section className={`panel overview-attention${finance ? '' : ' operation-only'}`} aria-labelledby="overview-attention-title">
+    <h2 id="overview-attention-title">Vencimentos e prazos</h2>
+    <div className={`attention-groups${finance ? ' attention-groups--financial' : ''}`}>
+      {finance && <div className="attention-group">
+        <h3>Financeiro</h3>
+        {financeScope && <p className="attention-context">{financeScope}</p>}
+        {overdue > 0 && <AttentionRow late label={`${overdue} ${overdue === 1 ? 'lançamento vencido' : 'lançamentos vencidos'}`}
+          onClick={() => navigate('financeiro', { ...query, metric: 'overdue' })}>
+          {finance.overdueReceivable > 0 && <span>{money(finance.overdueReceivable)} a receber</span>}
+          {finance.overduePayable > 0 && <span>{money(finance.overduePayable)} a pagar</span>}
+        </AttentionRow>}
+        {due > 0 && <AttentionRow
+          label={`${due} ${due === 1 ? 'lançamento vence' : 'lançamentos vencem'} ${atToday ? 'hoje' : `em ${shortDate(query.reference)}`}`}
+          onClick={() => navigate('financeiro', { view: 'all', status: 'em-aberto', accountId: query.accountId,
+            reference: query.reference, start: query.reference, end: query.reference })} />}
+        {overdue === 0 && due === 0 && <p className="attention-empty">{atToday
+          ? 'Nenhum lançamento vencido ou com vencimento hoje.'
+          : 'Nenhum lançamento vencido ou com vencimento na data de posição.'}</p>}
+      </div>}
+      <div className="attention-group">
+        <h3>Prazos operacionais</h3>
+        {agenda.overdue > 0 && <AttentionRow late label={`${agenda.overdue} ${agenda.overdue === 1 ? 'prazo em atraso' : 'prazos em atraso'}`}
+          onClick={() => navigate('agenda', { status: 'overdue' })} />}
+        {agenda.dueToday > 0 && <AttentionRow label={`${agenda.dueToday} ${agenda.dueToday === 1 ? 'prazo vence hoje' : 'prazos vencem hoje'}`}
+          onClick={() => navigate('agenda', { status: 'today' })} />}
+        {agenda.overdue === 0 && agenda.dueToday === 0 && <p className="attention-empty">Nenhum prazo em atraso ou para hoje.</p>}
+      </div>
+    </div>
+  </section>;
+}
+
+function Deadlines({ summary, navigate }: { summary: AgendaSummary; navigate: Navigate }) {
   return <section className="panel deadlines">
     <div className="panel-heading"><div><h2>Próximos prazos</h2><p>Agenda do escritório</p></div><span className="panel-symbol"><Icon name="calendar-days" size={19} /></span></div>
-    <div className="deadline-counts">
-      <button onClick={() => navigate('agenda')}><strong>{summary.dueToday}</strong><span>Vencem hoje</span></button>
-      <button onClick={() => navigate('servicos', { status: 'waiting' })}><strong>{summary.awaitingDocuments}</strong><span>Aguardam documentos</span></button>
-    </div>
     <div className="deadlines-list">
       {summary.upcoming.slice(0, 3).map((item) => <button key={item.id} onClick={() => item.processId ? navigate('servicos', { processId: item.processId }) : navigate('agenda')}>
         <span><strong>{item.title}</strong><small>{item.company}</small></span><span>{shortDate(item.date)}</span>
       </button>)}
       {!summary.upcoming.length && <p className="empty">Nenhum prazo a partir desta data.</p>}
+    </div>
+    <div className="deadline-links">
+      <button type="button" className="text-link" onClick={() => navigate('agenda')}>Ver agenda <Icon name="chevron-right" size={15} /></button>
+      <button type="button" className="text-link" onClick={() => navigate('servicos', { status: 'waiting' })}>
+        {summary.awaitingDocuments} {summary.awaitingDocuments === 1 ? 'aguarda documentos' : 'aguardam documentos'}
+      </button>
     </div>
   </section>;
 }
@@ -259,30 +310,28 @@ export function Overview({ state, navigate, canAccessFinance, canEditFinance, qu
   state: DemoState; navigate: Navigate; canAccessFinance: boolean; canEditFinance: boolean;
   query: Query; setQuery: (query: Query) => void;
 }) {
-  const summary = financeOverview(state.finance, query);
+  const summary = canAccessFinance ? financeOverview(state.finance, query) : null;
+  const today = localDate();
+  const agenda = operationSummary(state.operations, today);
+  const accountName = state.finance.accounts.find(account => account.id === query.accountId)?.name;
   return <>
     <div className="page-heading">
       <div><h1>Visão geral</h1><p>{canAccessFinance ? 'Acompanhe o caixa e os vencimentos do escritório.' : 'Acompanhe os atendimentos e prazos do escritório.'}</p></div>
       {canEditFinance && <button className="button button-primary" onClick={() => navigate('financeiro', { create: true })}><Icon name="plus" size={19} />Novo lançamento</button>}
     </div>
-    {canAccessFinance && <>
+    <Attention finance={summary} agenda={agenda} today={today} query={query} accountName={accountName} navigate={navigate} />
+    {summary && <>
       <FilterBar query={query} onChange={setQuery} accounts={state.finance.accounts} />
       <CashCards summary={summary} query={query} navigate={navigate} />
-      <div className="dashboard-grid">
-        <Flow series={summary.series} query={query} navigate={navigate} />
-        <Receivables aging={summary.aging} query={query} navigate={navigate} total={summary.receivable} />
-      </div>
-      {!!summary.counts.overdue && <button className="overdue-banner" onClick={() => navigate('financeiro', { ...query, metric: 'overdue' })}>
-        <span className="tile-icon tile-gold"><Icon name="circle-alert" size={19} /></span>
-        <span><strong>{summary.counts.overdue} {summary.counts.overdue === 1 ? 'lançamento vencido' : 'lançamentos vencidos'}</strong>
-          <small>{money(summary.overdueReceivable)} a receber · {money(summary.overduePayable)} a pagar</small></span>
-        <Icon name="chevron-right" size={19} />
-      </button>}
     </>}
-    <div className={canAccessFinance ? 'dashboard-grid secondary-grid' : 'operation-only'}>
-      {canAccessFinance && <Movements state={state} query={query} navigate={navigate} />}
-      <Deadlines state={state} reference={localDate()} navigate={navigate} />
+    <div className={summary ? 'dashboard-grid secondary-grid' : 'operation-only'}>
+      {summary && <Movements state={state} query={query} navigate={navigate} />}
+      <Deadlines summary={agenda} navigate={navigate} />
     </div>
+    {summary && <div className="dashboard-grid overview-charts">
+      <Flow series={summary.series} query={query} navigate={navigate} />
+      <Receivables aging={summary.aging} query={query} navigate={navigate} total={summary.receivable} />
+    </div>}
   </>;
 }
 

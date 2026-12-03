@@ -26,8 +26,6 @@
 .preview-records td:first-child { width: 100%; white-space: normal; }
 .preview-records td small { display: block; margin-top: 3px; color: var(--muted); }
 .preview-records button { min-height: 36px; }
-.preview-notice { color: #186448; padding: 0 16px 10px; font-size: .8rem; }
-.preview-notice:empty { display: none; }
 .preview-consequence { color: var(--muted); font-size: .875rem; line-height: 1.5; margin-bottom: 12px; }
 .sl-preview-button { width: 100%; }
 .sl-preview-note { margin-top: 24px; color: #53617a; font-size: .875rem; line-height: 1.55; }

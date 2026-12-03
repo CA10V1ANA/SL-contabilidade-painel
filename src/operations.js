@@ -2,6 +2,7 @@ import { icon } from './icons.js';
 import { escapeHtml as esc, showSessionDialog } from './shared.js';
 import { companyFinanceSummary, hasActiveTitle, localDate, money, resolveBillingPayer, shortDate } from './finance.js';
 import { activeProcesses, agendaRows } from './agenda.js';
+import { notifyAction } from './action-feedback.js';
 
 const stages = {
   new: 'Novo',
@@ -168,6 +169,7 @@ export function operationSummary(operations, reference = today()) {
   return {
     awaitingDocuments: active.filter(process => process.status === 'waiting').length,
     dueToday: agenda.filter(row => row.date === reference).length,
+    overdue: agenda.filter(row => row.status === 'overdue').length,
     pendingItems: active.flatMap(process => process.checklist).filter(item => !completedItems.includes(item.status)).length,
     upcoming: agenda.filter(row => row.date >= reference),
   };
@@ -537,7 +539,7 @@ function openForm(ctx, title, subtitle, fields, submit, onSubmit, configure) {
   dialog.innerHTML = '<form><header class="ops-dialog-head"><div><h2>' + esc(title) + '</h2><p>' + esc(subtitle) +
     '</p></div><button type="button" class="ops-close" aria-label="Fechar" data-close>' + icon('x', 19) +
     '</button></header><div class="ops-dialog-fields">' + fields + '</div>' +
-    '<p class="ops-error" role="alert" hidden></p><footer class="ops-dialog-actions">' +
+    '<footer class="ops-dialog-actions">' +
     '<button type="button" class="button button-secondary" data-close>Cancelar</button>' +
     '<button class="button button-primary" type="submit">' + esc(submit) + '</button></footer></form>';
   const closeButtons = dialog.querySelectorAll('[data-close]');
@@ -551,24 +553,25 @@ function openForm(ctx, title, subtitle, fields, submit, onSubmit, configure) {
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const data = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]));
-    const error = form.querySelector('.ops-error');
     if (submitButton.disabled) return;
     submitButton.disabled = true;
     closeButtons.forEach(button => { button.disabled = true; });
-    error.hidden = true;
     let result;
     try {
       result = await onSubmit(data);
     } catch (problem) {
-      result = problem instanceof Error && problem.message ? problem.message : 'Não foi possível salvar. Tente novamente.';
+      if (dialog.open) {
+        notifyAction(problem instanceof Error && problem.message ? problem.message : 'Não foi possível salvar. Tente novamente.',
+          problem?.status === 409 ? 'warning' : 'error');
+      }
+      return;
     } finally {
       submitButton.disabled = false;
       closeButtons.forEach(button => { button.disabled = false; });
     }
     if (!dialog.open) return;
     if (typeof result === 'string' && result) {
-      error.textContent = result;
-      error.hidden = false;
+      notifyAction(result, 'warning');
     } else {
       dialog.close();
       if (typeof result === 'function') result();
@@ -687,6 +690,7 @@ function editClient(ctx, client) {
         };
       });
       ctx.navigate('clientes', { clientId: id });
+      notifyAction(client ? 'Cadastro atualizado.' : 'Empresa cadastrada.');
       if (!client) return agreementPreview(ctx, company, issuerCpf);
     });
 }
@@ -746,6 +750,7 @@ function editProcess(ctx, process, clientId) {
         };
       });
       ctx.navigate('servicos', { processId: id });
+      notifyAction(process ? 'Atendimento atualizado.' : 'Atendimento iniciado.');
     }, form => {
       const status = form.elements.status;
       const type = form.elements.typeId;
@@ -782,6 +787,7 @@ function editChecklistItem(ctx, process, item) {
           return { ...current, status: values.status, reason, history: [...current.history, userAudit(ctx, checklistStages[values.status], reason)] };
         }),
       }));
+      notifyAction('Situação do checklist atualizada.');
     }, form => {
       const status = form.elements.status;
       const reason = form.elements.reason;
@@ -805,6 +811,7 @@ function addPartner(ctx, process) {
         if (entry.checklist.some(item => normalize(item.title) === normalize(title))) throw new Error('O sócio já tem um item no checklist.');
         return { ...entry, checklist: [...entry.checklist, registered] };
       });
+      notifyAction('Sócio adicionado ao checklist.');
     });
 }
 
@@ -828,18 +835,23 @@ function editService(ctx, service) {
         const updated = { ...existing, ...values, id, history };
         return { ...current, services: service ? current.services.map(entry => entry.id === id ? updated : entry) : [...current.services, updated] };
       });
+      notifyAction(service ? 'Serviço atualizado.' : 'Serviço cadastrado.');
     });
 }
 
 function loadInitialCatalog(ctx) {
   openForm(ctx, 'Carregar catálogo inicial', 'Os serviços que já estão cadastrados serão mantidos. Só serão adicionados os serviços que faltam.', '',
     'Adicionar serviços', async () => {
+      let added = 0;
       await editOperations(ctx, current => {
         const additions = missingServices(current.services).map(([id, name, family, description]) => ({
           id, name, family, description, workflow: serviceWorkflow({ id, name }), history: [userAudit(ctx, 'Serviço do catálogo inicial cadastrado')],
         }));
+        added = additions.length;
         return { ...current, services: [...current.services, ...additions] };
       });
+      if (added > 0) notifyAction(added === 1 ? '1 serviço adicionado ao catálogo.' : `${added} serviços adicionados ao catálogo.`);
+      else notifyAction('O catálogo inicial já está completo.', 'info');
     });
 }
 
@@ -854,17 +866,22 @@ function addTask(ctx) {
       if (!values.title || !values.owner) return 'Informe a tarefa e o responsável.';
       const task = { ...values, clientId: values.clientId || null, id: registerId(), status: 'open', history: [userAudit(ctx, 'Tarefa criada')] };
       await editOperations(ctx, current => ({ ...current, tasks: [...current.tasks, task] }));
+      notifyAction('Tarefa criada.');
     });
 }
 
 async function toggleTask(ctx, id) {
-  await editOperations(ctx, current => ({
-    ...current,
-    tasks: current.tasks.map(task => task.id === id ? {
-      ...task, status: task.status === 'done' ? 'open' : 'done',
-      history: [...(task.history || []), userAudit(ctx, task.status === 'done' ? 'Tarefa reaberta' : 'Tarefa concluída')],
-    } : task),
-  }));
+  let message;
+  await editOperations(ctx, current => {
+    const task = current.tasks.find(entry => entry.id === id);
+    if (!task) throw new Error('Esta tarefa não está mais disponível na agenda.');
+    const reopening = task.status === 'done';
+    message = reopening ? 'Tarefa reaberta' : 'Tarefa concluída';
+    const updated = { ...task, status: reopening ? 'open' : 'done',
+      history: [...(task.history || []), userAudit(ctx, message)] };
+    return { ...current, tasks: current.tasks.map(entry => entry.id === id ? updated : entry) };
+  });
+  notifyAction(message + '.');
 }
 
 const writeActions = new Set([
@@ -923,20 +940,15 @@ export function renderOperations(page, ctx) {
   area.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
     if (!button || !area.contains(button)) return;
-    const container = area.parentElement;
-    area.querySelector('[data-action-error]')?.remove();
     const changesTask = button.dataset.action === 'toggle-task';
     if (changesTask) button.disabled = true;
     try {
       await handleAction(area, ctx, button);
     } catch (problem) {
-      const error = document.createElement('p');
-      error.className = 'ops-error ops-action-error';
-      error.setAttribute('role', 'alert');
-      error.dataset.actionError = '';
-      error.textContent = problem instanceof Error && problem.message ? problem.message : 'Não foi possível atualizar. Tente novamente.';
-      const currentArea = container?.isConnected ? container.querySelector('.ops-view') : null;
-      currentArea?.prepend(error);
+      if (!ctx.dialogSession?.signal?.aborted) {
+        notifyAction(problem instanceof Error && problem.message ? problem.message : 'Não foi possível atualizar. Tente novamente.',
+          problem?.status === 409 ? 'warning' : 'error');
+      }
     } finally {
       if (changesTask) button.disabled = false;
     }

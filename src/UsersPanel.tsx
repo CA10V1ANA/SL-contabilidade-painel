@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ComponentPropsWithoutRef, FormEvent, RefObject } from 'react';
+import { notifyAction } from './action-feedback.js';
 import { api, ApiError, roleLabels } from './api';
 import type { ManagedUser, Role, SessionUser } from './api';
 import { Icon } from './dashboard';
@@ -30,26 +31,27 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
   const [draft, setDraft] = useState<UserForm>(blank);
   const [formOpen, setFormOpen] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [formError, setFormError] = useState('');
   const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (retry = false) => {
     setListError('');
     try {
       setUsers(await api<ManagedUser[]>('/api/users'));
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onExpired();
-      setListError(error instanceof Error ? error.message : 'Não foi possível carregar os acessos.');
+      if (error instanceof ApiError && error.status === 401) {
+        onExpired();
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Não foi possível carregar os acessos.';
+      setListError(retry ? 'Os acessos continuam indisponíveis.' : message);
+      if (retry) notifyAction(message, 'error');
     }
   }, [onExpired]);
 
   useEffect(() => { void reload(); }, [reload]);
 
   function open(existing?: ManagedUser) {
-    setNotice('');
-    setFormError('');
     setFormOpen(true);
     setConfirmingDelete(false);
     setEditing(existing ?? null);
@@ -60,16 +62,18 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
   async function remove() {
     if (!editing || pending) return;
     setPending(true);
-    setFormError('');
     try {
       await api<void>(`/api/users/${encodeURIComponent(editing.id)}`, { method: 'DELETE' });
       setUsers((previous) => (previous ?? []).filter((account) => account.id !== editing.id));
-      setNotice('Conta excluída.');
       dialog.current?.close();
+      notifyAction('Conta excluída.');
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onExpired();
+      if (error instanceof ApiError && error.status === 401) {
+        onExpired();
+        return;
+      }
       if (error instanceof ApiError && error.status === 404) void reload();
-      setFormError(error instanceof Error ? error.message : 'Não foi possível excluir a conta.');
+      notifyAction(error instanceof Error ? error.message : 'Não foi possível excluir a conta.', 'error');
     } finally {
       setPending(false);
     }
@@ -80,11 +84,11 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
     if (pending) return;
     const { name, email, role, active, password } = draft;
     if ((!editing || password) && !passwordMeetsRules(password)) {
-      setFormError('Atenda aos requisitos da senha temporária.');
+      event.currentTarget.querySelector<HTMLInputElement>('#user-temporary-password')?.focus();
+      notifyAction('Atenda aos requisitos da senha temporária.', 'warning');
       return;
     }
     setPending(true);
-    setFormError('');
     try {
       const result = await api<ManagedUser>(editing ? `/api/users/${encodeURIComponent(editing.id)}` : '/api/users', {
         method: editing ? 'PATCH' : 'POST',
@@ -93,12 +97,15 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
       setUsers((previous) => editing
         ? (previous ?? []).map((account) => account.id === result.id ? result : account)
         : [...(previous ?? []), result]);
-      setNotice(editing ? 'Acesso atualizado.' : 'Usuário cadastrado.');
       dialog.current?.close();
+      notifyAction(editing ? 'Acesso atualizado.' : 'Usuário cadastrado.');
       setDraft(blank);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onExpired();
-      setFormError(error instanceof Error ? error.message : 'Não foi possível salvar o acesso.');
+      if (error instanceof ApiError && error.status === 401) {
+        onExpired();
+        return;
+      }
+      notifyAction(error instanceof Error ? error.message : 'Não foi possível salvar o acesso.', 'error');
     } finally {
       setPending(false);
     }
@@ -110,8 +117,7 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
       <div><h2 id="users-heading">Usuários e acessos</h2><p>Gerencie até {accountLimit} contas individuais.</p></div>
       {users && users.length < accountLimit && <button className="button button-primary" onClick={() => open()}><Icon name="plus" size={18} /> Novo usuário</button>}
     </div>
-    <p className="users-notice" role="status">{notice}</p>
-    {listError ? <div className="empty users-retry"><p role="alert">{listError}</p><button className="button button-secondary" onClick={() => void reload()}>Tentar novamente</button></div>
+    {listError ? <div className="empty users-retry"><p>{listError}</p><button className="button button-secondary" onClick={() => void reload(true)}>Tentar novamente</button></div>
       : !users ? <p className="empty" role="status">Carregando os acessos…</p>
       : <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Usuário</th><th>Perfil</th><th>Situação</th><th><span className="sr-only">Ações</span></th></tr></thead>
@@ -132,10 +138,9 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
         <button className="icon-button" aria-label="Fechar" disabled={pending} onClick={() => dialog.current?.close()}><Icon name="x" /></button>
       </div>
       {confirmingDelete ? <>
-        {formError && <p className="access-error" role="alert">{formError}</p>}
         <div className="dialog-actions">
           <button type="button" className="button button-secondary" disabled={pending} autoFocus
-            onClick={() => { setConfirmingDelete(false); setFormError(''); }}>Voltar</button>
+            onClick={() => setConfirmingDelete(false)}>Voltar</button>
           <button type="button" className="button access-delete" disabled={pending} onClick={() => void remove()}>
             {pending ? 'Excluindo…' : 'Confirmar exclusão'}
           </button>
@@ -153,9 +158,8 @@ export function UsersPanel({ user, onExpired }: { user: SessionUser; onExpired: 
           minLength={passwordMinLength} maxLength={passwordMaxLength * 2} autoComplete="new-password"
           value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })} aria-describedby="user-password-rules" />
         <PasswordRules id="user-password-rules" password={draft.password} />
-        {formError && <p className="access-error" role="alert">{formError}</p>}
         <div className="dialog-actions">{editing && <button type="button" className="button button-secondary access-delete-link" disabled={pending}
-            onClick={() => { setConfirmingDelete(true); setFormError(''); }}>Excluir conta</button>}
+            onClick={() => setConfirmingDelete(true)}>Excluir conta</button>}
           <button type="button" className="button button-secondary" disabled={pending} onClick={() => dialog.current?.close()}>Cancelar</button>
           <button className="button button-primary" disabled={pending}>{pending ? 'Salvando…' : editing ? 'Salvar alterações' : 'Cadastrar usuário'}</button></div>
       </form>}
@@ -172,29 +176,24 @@ export function AccountDialog({ dialog, user, onLogout, onChangePassword, onChan
 }) {
   const [changing, setChanging] = useState<'password' | 'email' | null>(null);
   const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState('');
-  const [failed, setFailed] = useState(false);
   const [newPassword, setNewPassword] = useState('');
 
   function reset() {
     setChanging(null);
-    setMessage('');
-    setFailed(false);
     setNewPassword('');
   }
 
   async function accountAction(action: () => Promise<void>, notice = '') {
     setPending(true);
-    setMessage('');
-    setFailed(false);
     try {
       await action();
       setChanging(null);
       setNewPassword('');
-      setMessage(notice);
+      if (notice) notifyAction(notice);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Não foi possível atualizar a conta.');
-      setFailed(true);
+      if (!(error instanceof ApiError && error.status === 401)) {
+        notifyAction(error instanceof Error ? error.message : 'Não foi possível atualizar a conta.', 'error');
+      }
     } finally {
       setPending(false);
     }
@@ -213,13 +212,13 @@ export function AccountDialog({ dialog, user, onLogout, onChangePassword, onChan
     const next = String(form.get('new') ?? '');
     const confirmation = String(form.get('confirm') ?? '');
     if (!passwordMeetsRules(next)) {
-      setMessage('Atenda aos requisitos da nova senha.');
-      setFailed(true);
+      event.currentTarget.querySelector<HTMLInputElement>('[name="new"]')?.focus();
+      notifyAction('Atenda aos requisitos da nova senha.', 'warning');
       return;
     }
     if (next !== confirmation) {
-      setMessage('A confirmação precisa ser igual à nova senha.');
-      setFailed(true);
+      event.currentTarget.querySelector<HTMLInputElement>('[name="confirm"]')?.focus();
+      notifyAction('A confirmação precisa ser igual à nova senha.', 'warning');
       return;
     }
     void accountAction(() => onChangePassword(current, next), 'Senha atualizada.');
@@ -252,6 +251,5 @@ export function AccountDialog({ dialog, user, onLogout, onChangePassword, onChan
       <button className="button button-secondary" disabled={pending} onClick={() => { reset(); setChanging('email'); }}><Icon name="mail" size={17} /> Alterar e-mail</button>
       <button className="button button-secondary" disabled={pending} onClick={() => void accountAction(onLogout)}><Icon name="log-out" size={17} /> Sair</button>
     </div>}
-    {message && <p className={failed ? 'account-message access-error' : 'account-message'} role={failed ? 'alert' : 'status'}>{message}</p>}
   </dialog>;
 }

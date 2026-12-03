@@ -47,8 +47,8 @@
 .notification-group { padding: 12px 10px 8px; }
 .notification-group + .notification-group { border-top: 1px solid var(--line); }
 .notification-group h3 { padding-inline: 7px; margin-bottom: 5px; scroll-margin-top: 12px; font-size: .8125rem; font-weight: 850; }
-.notification-empty, .notification-feedback { padding: 7px 7px 10px; color: var(--muted); font-size: .8125rem; font-weight: 650; }
-.notification-feedback { padding: 10px 17px; background: var(--canvas); }
+.notification-empty { padding: 7px 7px 10px; color: var(--muted); font-size: .8125rem; font-weight: 650; }
+.notification-heading .notification-sync { font-size: .75rem; }
 .notification-list { padding: 0; margin: 0; list-style: none; }
 .notification-list li + li { border-top: 1px solid #e8edf6; }
 .notification-record {

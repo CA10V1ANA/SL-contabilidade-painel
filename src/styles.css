@@ -175,12 +175,27 @@ svg { flex: none; }
 .donut-legend strong { font-size: 11px; color: var(--ink); font-weight: 850; white-space: nowrap; }
 .due-link { align-self: stretch; justify-content: space-between; margin: 0 16px; border-top: 1px solid var(--line); }
 
-.overdue-banner { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 11px; align-items: center; width: 100%; margin: 14px 0; padding: 9px 14px; background: #fff9e3; border: 1px solid #f0dfa0; border-radius: 12px; text-align: left; color: #634a00; transition: background 150ms; }
-.overdue-banner:hover { background: #fff2c4; }
-.overdue-banner > span:nth-child(2) { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 10px; row-gap: 2px; }
-.overdue-banner strong { font-size: 13px; font-weight: 850; }
-.overdue-banner small { font-size: 12px; font-weight: 650; }
-.secondary-grid, .category-report { margin-top: 14px; }
+.overview-attention { margin-bottom: 16px; padding: 16px; }
+.overview-attention h2 { font-size: 17px; font-weight: 800; line-height: 1.3; }
+.attention-groups { display: grid; gap: 14px; margin-top: 12px; }
+.attention-group { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.attention-group h3 { color: var(--subtle); font-size: 12px; font-weight: 750; }
+.attention-context, .attention-empty { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.attention-context { margin-bottom: 2px; }
+.attention-empty { padding-block: 6px; }
+.attention-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 44px; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #f7f9fd; text-align: left; }
+.attention-row:hover { background: #eef2fc; border-color: #b8c8ee; }
+.attention-row > .icon { color: var(--blue); }
+.attention-row-copy { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.attention-row-copy strong { font-size: 14px; font-weight: 780; }
+.attention-row-copy small { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font-size: 12px; }
+.attention-row--late { background: #fff9e8; border-color: #efdfaa; }
+.attention-row--late:hover { background: #fff3cd; border-color: #e5cd82; }
+.attention-row--late > .icon { color: #725200; }
+@media (min-width: 761px) {
+  .attention-groups--financial { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.secondary-grid, .category-report, .overview-charts { margin-top: 14px; }
 .operation-only { max-width: 720px; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; font-size: 12px; }
@@ -194,11 +209,8 @@ svg { flex: none; }
 .movement-name > span:last-child, .deadlines-list button > span:first-child { display: grid; gap: 2px; }
 .movement-name small, .deadlines-list small { color: var(--muted); font-size: 11px; }
 .movement-date-inline { display: none; }
-.deadline-counts { margin: 4px 16px; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
-.deadline-counts button { display: grid; justify-items: start; gap: 2px; min-height: 65px; padding: 7px 9px; border: 1px solid #e7edfc; border-radius: 8px; text-align: left; background: #f5f7ff; color: #2244b5; }
-.deadline-counts button:hover { background: #eaf0ff; }
-.deadline-counts strong { font-size: 21px; font-weight: 850; }
-.deadline-counts span { color: var(--muted); font-size: 11px; font-weight: 800; }
+.deadline-links { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 0 16px; column-gap: 12px; }
+.deadline-links .text-link { min-height: 44px; }
 .deadlines-list { padding: 6px 16px 10px; }
 .deadlines-list button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 47px; border: 0; border-bottom: 1px solid #e8edf6; background: transparent; color: var(--ink); font-size: 12px; gap: 10px; text-align: left; padding: 6px 0; }
 .deadlines-list button:hover { color: var(--blue); }

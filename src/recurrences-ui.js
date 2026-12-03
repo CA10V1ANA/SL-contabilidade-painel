@@ -1,4 +1,5 @@
 import { money, shortDate } from './finance.js';
+import { notifyAction } from './action-feedback.js';
 import { escapeHtml as e } from './shared.js';
 import { recurrenceMonths } from './recurrence-preview';
 
@@ -39,8 +40,6 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
   let editing = null;
   let view = canWrite && (savedView.view ?? scope.recurrenceSection) !== 'config' ? 'batch' : 'config';
 
-  const messages = `<p class="fin-rec-message" data-rec-feedback role="status" tabindex="-1" hidden></p>
-    <p class="fin-rec-message fin-rec-error" data-rec-error role="alert" hidden></p>`;
   const companyFilter = client ? `<p class="fin-rec-context"><strong>${e(client.name)}</strong>
     <button type="button" class="fin-text-button" data-rec-all>Ver todas as mensalidades</button></p>` : '';
 
@@ -52,7 +51,6 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
       </header>
       <div class="fin-rec-body">
         ${companyFilter}
-        ${messages}
         <form class="fin-rec-controls" data-rec-month>
           <label>Mês de referência<select name="competence">${months.map(month => option(month, labelMonth(month), savedView.month ?? months[0])).join('')}</select></label>
           <button type="submit" class="button button-primary">Revisar lote</button>
@@ -67,7 +65,6 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
       </header>
       <div class="fin-rec-body">
         ${companyFilter}
-        ${messages}
         ${canWrite ? '<button type="button" class="button button-primary fin-rec-new" data-rec-new hidden>Nova mensalidade</button>' : ''}
         <div data-rec-rules aria-busy="true">Carregando mensalidades…</div>
         ${canWrite ? '<div data-rec-editor></div>' : ''}
@@ -86,21 +83,9 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
   const newButton = container.querySelector('[data-rec-new]');
   const inScope = row => !client || row.payerId === client.id;
 
-  function announce(message, focus = false) {
-    const feedback = sections[view].querySelector('[data-rec-feedback]');
-    feedback.textContent = message;
-    feedback.hidden = !message;
-    if (focus && message) feedback.focus();
-  }
-
-  function clearError() {
-    sections[view].querySelector('[data-rec-error]').hidden = true;
-  }
-
-  function fail(problem, target = view) {
-    const error = sections[target].querySelector('[data-rec-error]');
-    error.textContent = problem?.message || 'Não foi possível concluir. Tente novamente.';
-    error.hidden = false;
+  function fail(problem) {
+    notifyAction(problem?.message || 'Não foi possível concluir. Tente novamente.',
+      problem?.status === 409 ? 'warning' : 'error');
   }
 
   function busy(form, on) {
@@ -119,6 +104,11 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     const configured = new Set(available.rules.map(rule => rule.payerId));
     if (newButton) newButton.hidden = Boolean(missing) ||
       !payers.some(payer => (!client || payer.id === client.id) && !configured.has(payer.id));
+    if (canWrite && !accounts.length && !list.length) {
+      rulesArea.innerHTML = '<p class="fin-rec-empty">Cadastre uma conta financeira para começar.</p>' +
+        '<button type="button" class="button button-primary" data-setup-account>Cadastrar conta financeira</button>';
+      return;
+    }
     rulesArea.innerHTML = list.length ? '<ul class="fin-rec-list">' + list.map(rule => {
       const payer = ctx.state.operations.clients.find(item => item.id === rule.payerId);
       const account = accounts.find(item => item.id === rule.accountId);
@@ -142,7 +132,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     } catch (problem) {
       rulesArea.removeAttribute('aria-busy');
       rulesArea.innerHTML = '<button type="button" class="button button-secondary" data-rec-retry>Tentar carregar novamente</button>';
-      fail(problem, 'config');
+      if (container.isConnected && view === 'config') fail(problem);
     } finally {
       rulesLoading = false;
     }
@@ -172,8 +162,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     editor.querySelector(rule ? '[name=description]' : '[name=payerId]').focus();
   }
 
-  function closeEditor() {
-    const id = editing;
+  function closeEditor(id = editing) {
     editing = null;
     editor.replaceChildren();
     const button = [...rulesArea.querySelectorAll('[data-rec-edit]')].find(item => item.dataset.recEdit === id);
@@ -190,12 +179,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     form.querySelector('[type=submit]').disabled = count === 0 || count > batchLimit;
   }
 
-  function renderBatch(selection) {
-    const rows = batch.rows.filter(inScope);
-    if (!rows.length) {
-      preview.innerHTML = '<p class="fin-rec-empty">Nenhuma mensalidade neste lote.</p>';
-      return;
-    }
+  function renderBatch(rows, selection) {
     let checked = 0;
     preview.innerHTML = `<form data-rec-generate>
       <ul class="fin-rec-list fin-rec-batch" aria-label="Prévia do lote">
@@ -220,16 +204,28 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     preview.setAttribute('aria-busy', 'true');
     try {
       batch = await api.review(competence);
-      savedView.review = true;
-      renderBatch(selection);
-      const hasPreview = Boolean(preview.querySelector('[data-rec-generate]'));
+      const rows = batch.rows.filter(inScope);
+      const hasPreview = rows.length > 0;
+      savedView.review = hasPreview;
       reviewButton.classList.toggle('button-primary', !hasPreview);
       reviewButton.classList.toggle('button-secondary', hasPreview);
+      if (!hasPreview) {
+        preview.replaceChildren();
+        if (focus && container.isConnected && view === 'batch') {
+          notifyAction(accounts.length
+            ? 'Nenhuma mensalidade neste lote. Abra Configurar mensalidades para cadastrar uma.'
+            : 'Nenhuma mensalidade neste lote. Cadastre uma conta financeira antes de configurar as mensalidades.', 'warning');
+        }
+        return true;
+      }
+      renderBatch(rows, selection);
       if (focus) preview.focus();
+      return true;
     } catch (problem) {
       preview.replaceChildren();
       reviewButton.classList.replace('button-secondary', 'button-primary');
-      fail(problem);
+      if (container.isConnected && view === 'batch') fail(problem);
+      return false;
     } finally {
       preview.removeAttribute('aria-busy');
     }
@@ -253,7 +249,6 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     const button = event.target.closest('button');
     if (!button || working) return;
     if (button.hasAttribute('data-rec-retry')) {
-      clearError();
       rulesArea.textContent = 'Carregando mensalidades…';
       rulesArea.setAttribute('aria-busy', 'true');
       void loadRules();
@@ -265,27 +260,37 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
   editor?.addEventListener('click', event => {
     if (event.target.closest('[data-rec-cancel]')) closeEditor();
   });
+  editor?.addEventListener('input', event => {
+    if (event.target.name === 'amount') event.target.setCustomValidity('');
+  });
   editor?.addEventListener('submit', async event => {
     event.preventDefault();
     if (working) return;
     const form = event.target;
     const values = Object.fromEntries(new FormData(form));
-    clearError();
+    let amount;
     try {
-      const amount = amountInCents(values.amount);
+      amount = amountInCents(values.amount);
+    } catch (problem) {
+      form.elements.amount.setCustomValidity(problem.message);
+      form.elements.amount.reportValidity();
+      return;
+    }
+    const payerId = editing || values.payerId;
+    try {
       busy(form, true);
-      rules = await api.save(editing || values.payerId, {
+      rules = await api.save(payerId, {
         revision: rules.revision, description: values.description.trim(), amount,
         accountId: values.accountId, dueDay: Number(values.dueDay),
         startMonth: values.startMonth, active: values.active === 'true',
       });
       renderRules(rules);
-      closeEditor();
+      closeEditor(payerId);
       savedView.review = false;
       batch = null;
       preview.replaceChildren();
       reviewButton.classList.replace('button-secondary', 'button-primary');
-      announce('Mensalidade salva. Revise o lote para ver a configuração atual.', true);
+      notifyAction('Mensalidade salva. Revise o lote para ver a configuração atual.');
     } catch (problem) {
       if (problem?.status === 409) await loadRules();
       fail(problem);
@@ -300,19 +305,17 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     preview.replaceChildren();
     batch = null;
     reviewButton.classList.replace('button-secondary', 'button-primary');
-    announce('');
-    clearError();
   });
   monthForm?.addEventListener('submit', async event => {
     event.preventDefault();
     if (working) return;
-    clearError();
     const competence = monthForm.elements.competence.value;
     busy(monthForm, true);
     try {
       await review(competence);
     } finally {
       busy(monthForm, false);
+      if (!savedView.review && container.isConnected) reviewButton.focus();
     }
   });
   preview?.addEventListener('change', event => {
@@ -325,21 +328,21 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     const payerIds = ids(form);
     if (!payerIds.length || payerIds.length > batchLimit) return;
     const { revision, competence } = batch;
-    clearError();
     busy(form, true);
     for (const control of monthForm.elements) control.disabled = true;
     try {
       const snapshot = await api.generate({ revision, competence, payerIds });
-      savedView.notice = payerIds.length === 1 ? '1 cobrança gerada.' : payerIds.length + ' cobranças geradas.';
+      savedView.focusBatch = true;
       api.apply(snapshot);
+      notifyAction(payerIds.length === 1 ? '1 cobrança gerada.' : payerIds.length + ' cobranças geradas.');
     } catch (problem) {
       if (problem?.status === 409) {
-        await review(competence, false, new Set(payerIds));
+        const refreshed = await review(competence, false, new Set(payerIds));
         rules = undefined;
         newButton.hidden = true;
         rulesArea.textContent = 'Carregando mensalidades…';
         rulesArea.setAttribute('aria-busy', 'true');
-        fail(new Error('O painel mudou em outra sessão. Confira a prévia atualizada antes de confirmar.'));
+        if (refreshed) notifyAction('O painel mudou em outra sessão. Confira a prévia atualizada antes de confirmar.', 'warning');
       } else {
         fail(problem);
       }
@@ -351,9 +354,9 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
   });
 
   if (view === 'config') void loadRules();
-  if (savedView.notice) {
-    announce(savedView.notice, true);
-    delete savedView.notice;
+  if (savedView.focusBatch) {
+    delete savedView.focusBatch;
+    sections.batch?.querySelector('h2').focus({ preventScroll: true });
   }
   if (preview && savedView.review && months.includes(savedView.month)) void review(savedView.month, false);
 }

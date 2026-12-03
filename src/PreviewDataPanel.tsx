@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { notifyAction } from './action-feedback.js';
 import { Icon } from './dashboard';
 import { removePreviewRecord } from './preview';
 import type { PreviewGroup } from './preview';
@@ -23,8 +24,6 @@ export function PreviewDataPanel({ state, navigate, onUpdate }: {
   const [group, setGroup] = useState<PreviewGroup>('titles');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState<Row | null>(null);
-  const [notice, setNotice] = useState('');
-  const [error, setError] = useState('');
   const [removing, setRemoving] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -41,14 +40,13 @@ export function PreviewDataPanel({ state, navigate, onUpdate }: {
   async function remove() {
     if (!pending || removing) return;
     setRemoving(true);
-    setError('');
     try {
       await onUpdate((current) => removePreviewRecord(current, group, pending.id));
       dialog.current?.close();
-      setNotice('Registro retirado da demonstração.');
+      notifyAction('Registro retirado da demonstração.');
       searchInput.current?.focus();
     } catch {
-      setError('Não foi possível retirar este registro. Tente novamente.');
+      notifyAction('Não foi possível retirar este registro. Tente novamente.', 'error');
     } finally {
       setRemoving(false);
     }
@@ -65,7 +63,6 @@ export function PreviewDataPanel({ state, navigate, onUpdate }: {
       <label htmlFor="preview-data-group"><span>Tipo de registro</span><select id="preview-data-group" value={group} onChange={(event) => {
         setGroup(event.target.value as PreviewGroup);
         setQuery('');
-        setNotice('');
       }}>
         {Object.entries(groups).map(([key, value]) => <option key={key} value={key}>{value.title}</option>)}
       </select></label>
@@ -73,14 +70,11 @@ export function PreviewDataPanel({ state, navigate, onUpdate }: {
         <input id="preview-data-search" ref={searchInput} type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
     </div>
-    <p className="preview-notice" role="status">{notice}</p>
     {visible.length ? <div className="table-scroll preview-records"><table className="data-table">
       <thead><tr><th scope="col">Registro</th><th scope="col"><span className="sr-only">Ações</span></th></tr></thead>
       <tbody>{visible.map((row) => <tr key={row.id}>
         <td><strong>{row.label}</strong>{row.detail && <small>{row.detail}</small>}</td>
         <td className="numeric"><button className="table-link" aria-label={`Retirar ${row.label}`} onClick={() => {
-          setError('');
-          setNotice('');
           setPending(row);
           dialog.current?.showModal();
         }}>Retirar</button></td>
@@ -92,7 +86,6 @@ export function PreviewDataPanel({ state, navigate, onUpdate }: {
         <button className="icon-button" aria-label="Fechar" disabled={removing} onClick={() => dialog.current?.close()}><Icon name="x" /></button>
       </div>
       <p className="preview-consequence">{selection.consequence}</p>
-      {error && <p role="alert" className="preview-consequence">{error}</p>}
       <div className="dialog-actions">
         <button className="button button-secondary" disabled={removing} onClick={() => dialog.current?.close()}>Cancelar</button>
         <button className="button button-primary" disabled={removing} onClick={() => void remove()}>{removing ? 'Retirando…' : 'Retirar da demonstração'}</button>

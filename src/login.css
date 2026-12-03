@@ -294,17 +294,16 @@
 
 @keyframes sl-login-spin { to { transform: rotate(360deg); } }
 
-.sl-login-feedback {
-  border: 1px solid #e4bdc4;
+.sl-login-feedback-notice {
+  margin-bottom: 15px;
+  border: 1px solid #bac9fb;
   border-radius: 8px;
   padding: 10px 12px;
-  color: #8e2033;
-  background: #fff3f5;
+  color: #203d92;
+  background: #f1f5ff;
   font-size: .85rem;
   line-height: 1.45;
 }
-
-.sl-login-feedback-notice { margin-bottom: 15px; border-color: #bac9fb; color: #203d92; background: #f1f5ff; }
 
 .sl-login-footer {
   margin-top: 24px;

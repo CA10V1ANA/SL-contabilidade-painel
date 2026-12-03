@@ -277,7 +277,6 @@
 .ops-agreement-fields legend { padding: 0 5px; font-size: .875rem; font-weight: 750; }
 .ops-agreement-fields p { grid-column: 1 / -1; margin: 0; color: var(--ops-muted); font-size: .8rem; }
 .ops-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--ops-line); padding: 14px 24px; }
-.ops-error { margin: 0 24px 15px; padding: 10px; border-radius: 7px; color: #952f26; background: #ffece8; font-size: .875rem; }
 .ops-read-only [data-write] { display: none !important; }
 
 @media (max-width: 940px) {
@@ -300,5 +299,4 @@
   .ops-related li > .button { justify-self: end; }
   .ops-dialog-head, .ops-dialog-fields, .ops-dialog-actions { padding-inline: 16px; }
   .ops-dialog-fields, .ops-agreement-fields { grid-template-columns: 1fr; }
-  .ops-error { margin-inline: 16px; }
 }

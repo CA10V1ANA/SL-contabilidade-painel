@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { notifyAction } from './action-feedback.js';
 import { icon } from './icons.js';
 import { PasswordRules, passwordMaxLength, passwordMeetsRules, passwordMinLength } from './PasswordRules';
 import './login.css';
@@ -107,32 +108,26 @@ export function SubmitButton({ label, pending }: { label: string; pending: boole
   </button>;
 }
 
-export function Feedback({ message, kind = 'error' }: { message: string; kind?: 'error' | 'notice' }) {
-  if (!message) return null;
-  return <p className={`sl-login-feedback sl-login-feedback-${kind}`} role={kind === 'error' ? 'alert' : 'status'}>{message}</p>;
-}
-
 export function useAuthAction() {
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, successMessage?: string) {
     if (busy.current) return;
     busy.current = true;
     setPending(true);
-    setError('');
     try {
       await action();
+      if (successMessage) notifyAction(successMessage);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Não foi possível concluir. Tente novamente.');
+      notifyAction(failure instanceof Error ? failure.message : 'Não foi possível concluir. Tente novamente.', 'error');
     } finally {
       busy.current = false;
       setPending(false);
     }
   }
 
-  return { pending, error, setError, run };
+  return { pending, run };
 }
 
 function EmailField({ value, onChange }: { value: string; onChange: (email: string) => void }) {
@@ -155,7 +150,7 @@ export function Login({
   const [mode, setMode] = useState<LoginMode>('login');
   const [email, setEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const { pending, error, setError, run } = useAuthAction();
+  const { pending, run } = useAuthAction();
   const showSetup = mode === 'setup' && canSetup && Boolean(onSetup);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -165,14 +160,16 @@ export function Login({
     const password = String(form.get('password'));
     if (showSetup && onSetup) {
       if (!passwordMeetsRules(password)) {
-        setError('Cumpra todos os critérios para criar a senha.');
+        event.currentTarget.querySelector<HTMLInputElement>('[name="password"]')?.focus();
+        notifyAction('Cumpra todos os critérios para criar a senha.', 'warning');
         return;
       }
       if (password !== form.get('confirmation')) {
-        setError('As senhas precisam ser iguais.');
+        event.currentTarget.querySelector<HTMLInputElement>('[name="confirmation"]')?.focus();
+        notifyAction('As senhas precisam ser iguais.', 'warning');
         return;
       }
-      void run(() => onSetup(String(form.get('name')).trim(), email, password));
+      void run(() => onSetup(String(form.get('name')).trim(), email, password), 'Administrador cadastrado.');
     } else {
       void run(() => onLogin(email, password));
     }
@@ -180,7 +177,6 @@ export function Login({
 
   function switchForm(next: LoginMode) {
     setNewPassword('');
-    setError('');
     setMode(next);
   }
 
@@ -195,7 +191,7 @@ export function Login({
 
   return <LoginLayout title={showSetup ? 'Crie a primeira conta' : 'Entre no painel'}
     description={showSetup ? 'Cadastre o administrador que vai gerenciar o acesso da equipe.' : 'Use o e-mail e a senha da sua conta.'}>
-    {sessionExpired && !showSetup && <Feedback message="Sua sessão terminou. Entre novamente para continuar." kind="notice" />}
+    {sessionExpired && !showSetup && <p className="sl-login-feedback-notice" role="status">Sua sessão terminou. Entre novamente para continuar.</p>}
     <form key={showSetup ? 'setup' : 'login'} className="sl-login-form" onSubmit={submit}>
       {showSetup && <div className="sl-login-field">
         <label htmlFor="sl-login-name">Nome completo</label>
@@ -213,7 +209,6 @@ export function Login({
             disabled={pending} onClick={() => switchForm('forgot')}>Esqueci minha senha</button></div>}
       </div>
       {showSetup && <PasswordField id="sl-login-confirmation" name="confirmation" label="Confirmação da senha" isNew />}
-      <Feedback message={error} />
       <SubmitButton label={showSetup ? 'Criar administrador' : 'Entrar'} pending={pending} />
     </form>
     <footer className="sl-login-footer">
@@ -228,7 +223,7 @@ export function ChangePasswordScreen({ onChangePassword, onLogout }: {
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   onLogout: () => Promise<void>;
 }) {
-  const { pending, error, setError, run } = useAuthAction();
+  const { pending, run } = useAuthAction();
   const [password, setPassword] = useState('');
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -236,14 +231,16 @@ export function ChangePasswordScreen({ onChangePassword, onLogout }: {
     const form = new FormData(event.currentTarget);
     const newPassword = String(form.get('newPassword'));
     if (!passwordMeetsRules(newPassword)) {
-      setError('Cumpra todos os critérios para criar a senha.');
+      event.currentTarget.querySelector<HTMLInputElement>('[name="newPassword"]')?.focus();
+      notifyAction('Cumpra todos os critérios para criar a senha.', 'warning');
       return;
     }
     if (newPassword !== form.get('confirmation')) {
-      setError('As senhas precisam ser iguais.');
+      event.currentTarget.querySelector<HTMLInputElement>('[name="confirmation"]')?.focus();
+      notifyAction('As senhas precisam ser iguais.', 'warning');
       return;
     }
-    void run(() => onChangePassword(String(form.get('currentPassword')), newPassword));
+    void run(() => onChangePassword(String(form.get('currentPassword')), newPassword), 'Senha atualizada.');
   }
 
   return <LoginLayout title="Crie sua senha" description="Troque a senha temporária antes de acessar o painel.">
@@ -255,7 +252,6 @@ export function ChangePasswordScreen({ onChangePassword, onLogout }: {
         <PasswordRules id="sl-first-access-password-rules" password={password} />
       </div>
       <PasswordField id="sl-confirm-password" name="confirmation" label="Confirmação da senha" isNew />
-      <Feedback message={error} />
       <SubmitButton label="Salvar nova senha" pending={pending} />
     </form>
     <footer className="sl-login-footer">

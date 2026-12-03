@@ -314,6 +314,7 @@ export function financeOverview(finance, filters = {}) {
     projectionIn, projectionOut, projectionEnd, series, composition, aging,
     counts: {
       receivable: openReceivables.length, payable: openPayables.length,
+      dueOnReference: pending.filter(title => title.dueDate === reference).length,
       overdue: overdueReceivables.length + overduePayables.length,
       overdueReceivable: overdueReceivables.length, overduePayable: overduePayables.length,
     },

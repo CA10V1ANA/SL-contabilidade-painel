@@ -119,6 +119,8 @@ export function Notifications({ groups, storagePrefix, open, onOpenChange, refre
         <div>
           <h2 id="notifications-heading" ref={heading} tabIndex={-1}>Notificações</h2>
           <p role="status">{unread.length ? unreadLabel : 'Tudo lido'}</p>
+          {refreshStatus !== 'idle' && <p className="notification-sync" role="status">{refreshStatus === 'loading'
+            ? 'Atualizando avisos…' : 'Exibindo avisos da última atualização'}</p>}
         </div>
         <button type="button" className="icon-button notification-close" aria-label="Fechar notificações" onClick={close}><Icon name="x" size={18} /></button>
       </header>
@@ -133,8 +135,6 @@ export function Notifications({ groups, storagePrefix, open, onOpenChange, refre
           </button>
         </div>
         <div className="notification-scroll">
-          {refreshStatus !== 'idle' && <p className="notification-feedback" role="status">{refreshStatus === 'loading'
-            ? 'Atualizando avisos…' : 'Falha ao atualizar. Exibindo os últimos avisos carregados.'}</p>}
           {renderGroup('notifications-pending', 'Precisa de atenção', groups.pending, 'Nenhuma pendência com prazo hoje ou em atraso.')}
           {canAccessFinance && renderGroup('notifications-recent', 'Atividade recente', groups.recent, 'Nenhuma movimentação registrada nos últimos 7 dias.', recentHeading)}
         </div>

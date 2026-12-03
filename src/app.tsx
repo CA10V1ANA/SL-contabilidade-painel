@@ -19,6 +19,7 @@ import type { RecurrenceBatch, RecurrenceGenerate, RecurrenceRules, RecurrenceSa
 import { PreviewDataPanel } from './PreviewDataPanel';
 import { Notifications } from './Notifications';
 import { buildNotifications } from './notification-rules.js';
+import { notifyAction } from './action-feedback.js';
 import logo from '../assets/sl.svg';
 
 export type DemoState = {
@@ -189,15 +190,21 @@ function Dashboard(session: DashboardSession) {
     };
   }, [dialogSession]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (retry = false) => {
     setError('');
     try {
       const result = preview ? preview.read() : await api<Envelope>('/api/demo');
       connection.current = result;
       setEnvelope(result);
+      if (retry) notifyAction('Painel atualizado.');
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 401) onExpired?.();
-      setError(failure instanceof Error ? failure.message : 'Não foi possível carregar o painel.');
+      if (failure instanceof ApiError && failure.status === 401) {
+        onExpired?.();
+        return;
+      }
+      const message = failure instanceof Error ? failure.message : 'Não foi possível carregar o painel.';
+      setError(retry ? 'Não foi possível carregar os dados do escritório.' : message);
+      if (retry) notifyAction(message, 'error');
     }
   }, [onExpired, preview]);
 
@@ -400,7 +407,7 @@ function Dashboard(session: DashboardSession) {
       <span className="tile-icon"><Icon name={error ? 'circle-alert' : 'clock'} /></span>
       <h1>{error ? 'Painel indisponível' : 'Carregando o painel'}</h1>
       <p>{error || 'Consultando os dados do escritório.'}</p>
-      {error && <button className="button button-primary" onClick={() => void refresh()}>Tentar novamente</button>}
+      {error && <button className="button button-primary" onClick={() => void refresh(true)}>Tentar novamente</button>}
     </section>;
   } else if (!permitted(page)) {
     content = <section className="panel system-message"><span className="tile-icon"><Icon name="lock-keyhole" /></span>

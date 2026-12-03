@@ -1,6 +1,7 @@
 import { money } from './finance.js';
 import { icon } from './icons.js';
 import { dateLabel, escapeHtml as escape, showSessionDialog } from './shared.js';
+import { notifyAction } from './action-feedback.js';
 import paperStylesUrl from './document-paper.css?url&no-inline';
 import './business-documents.css';
 
@@ -44,14 +45,12 @@ function openDocument({ title, marker, content, isPreview, signal }) {
       <button type="button" class="icon-button business-document-close" aria-label="Fechar documento" data-close>${icon('x')}</button>
       ${html}
     </div>
-    <p class="business-document-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button type="button" class="button button-secondary" data-close>Fechar</button>
       <button type="button" class="button button-primary" data-print disabled>Imprimir ou salvar PDF</button>
     </div>`;
 
   const printButton = dialog.querySelector('[data-print]');
-  const error = dialog.querySelector('.business-document-error');
   const frame = document.createElement('iframe');
   frame.className = 'business-document-print';
   frame.title = title;
@@ -62,13 +61,11 @@ function openDocument({ title, marker, content, isPreview, signal }) {
   frame.srcdoc = `<!doctype html><html lang="pt-BR"><head><meta charset="UTF-8"><title>${escape(title)}</title>
     <link rel="stylesheet" href="${escape(paperStylesUrl)}"></head><body class="receipt-print">${html}</body></html>`;
   printButton.addEventListener('click', () => {
-    error.hidden = true;
     try {
       if (!frame.contentWindow) throw new Error();
       frame.contentWindow.print();
     } catch {
-      error.textContent = 'Não foi possível abrir a impressão. Feche o documento e tente novamente.';
-      error.hidden = false;
+      notifyAction('Não foi possível abrir a impressão. Feche o documento e tente novamente.', 'error');
     }
   });
   dialog.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => dialog.close()));
@@ -98,7 +95,7 @@ export function openServiceAgreement({ client, issuerCpf, isPreview, signal }) {
 
   async function generate() {
     retry.hidden = true;
-    status.textContent = 'Preparando o PDF…';
+    status.hidden = false;
     try {
       const { createServiceAgreement } = await import('./service-agreement.js');
       if (!dialog.open) return;
@@ -109,12 +106,14 @@ export function openServiceAgreement({ client, issuerCpf, isPreview, signal }) {
       frame.hidden = false;
       download.href = pdfUrl;
       download.hidden = false;
-      status.textContent = 'PDF disponível para baixar.';
+      status.hidden = true;
+      notifyAction('PDF do contrato disponível para baixar.');
     } catch (error) {
       if (!dialog.open) return;
-      status.textContent = error instanceof Error && (
+      status.hidden = true;
+      notifyAction(error instanceof Error && (
         error.message.startsWith('A identificação') || error.message === 'Configure os dados da SL usados no contrato.'
-      ) ? error.message : 'Não foi possível preparar o PDF do contrato.';
+      ) ? error.message : 'Não foi possível preparar o PDF do contrato.', 'error');
       retry.hidden = false;
     }
   }
