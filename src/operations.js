@@ -270,8 +270,7 @@ function clientFinancePanel(ctx, client) {
     (movementId ? ' data-movement="' + esc(movementId) + '"' : '') + '>' + esc(label) + '</button>';
   const amount = (total, kind, empty, purpose) => total ? link(money(total), kind, client.id, purpose) :
     '<strong>' + money(0) + '</strong><small>' + empty + '</small>';
-  return '<section class="panel ops-panel" aria-label="Resumo financeiro">' +
-    sectionHeading('Resumo financeiro', 'Posição em ' + today.split('-').reverse().join('/'), action('Ver financeiro', 'client-finance', client.id)) +
+  return '<section class="ops-client-finance" aria-label="Resumo financeiro">' +
     '<dl class="ops-finance-summary">' +
       value('Em aberto', amount(outstanding, 'client-open', 'Nenhuma cobrança em aberto', 'Ver cobranças em aberto')) +
       value('Vencido', amount(overdue, 'client-overdue', 'Nenhuma cobrança vencida', 'Ver cobranças vencidas')) +
@@ -282,7 +281,8 @@ function clientFinancePanel(ctx, client) {
     '</dl>' +
     (payer && payer.id !== client.id ? '<p class="ops-finance-payer">As mensalidades do grupo aparecem na ficha de ' + link(payer.name, 'client-detail', payer.id) + '.</p>' :
       client.billingCompanyId ? '<p class="ops-finance-payer">Empresa pagadora indisponível.</p>' : '') +
-    (payer ? '<div class="ops-panel-actions">' + action('Ver mensalidades', 'client-recurrences', payer.id) + '</div>' : '') +
+    '<div class="ops-panel-actions">' + action('Ver cobranças', 'client-finance', client.id, true) +
+      (payer ? action('Ver mensalidades', 'client-recurrences', payer.id) : '') + '</div>' +
     '</section>';
 }
 
@@ -290,6 +290,7 @@ function renderClient(area, ctx, client) {
   const { clients, processes } = ctx.state.operations;
   const related = processes.filter(process => process.clientId === client.id);
   const billingCompany = clients.find(entry => entry.id === client.billingCompanyId);
+  const showFinance = ctx.canAccessFinance !== false;
   const pending = related.flatMap(process => process.checklist).filter(item => !completedItems.includes(item.status));
   const activity = [...client.history, ...related.flatMap(process => process.history)];
   const identity = details([
@@ -298,7 +299,7 @@ function renderClient(area, ctx, client) {
     ['Telefone', client.phone], ['Responsável pelo pagamento', client.payerName || client.contactName],
     ...(client.address ? [['Endereço', client.address]] : []),
   ]);
-  const billing = client.billingCompanyId || client.billingNote ?
+  const billing = !showFinance && (client.billingCompanyId || client.billingNote) ?
     '<section class="ops-billing"><div><h3>Recebimento mensal</h3>' +
     (billingCompany ? '<p>Pagamento centralizado em <strong>' + esc(billingCompany.name) + '</strong>.</p>' : '') +
     (client.billingCompanyId && !billingCompany ? '<p>A empresa pagadora vinculada está indisponível.</p>' : '') +
@@ -306,11 +307,15 @@ function renderClient(area, ctx, client) {
     (billingCompany ? action('Ficha da empresa pagadora', 'client-detail', billingCompany.id) : '') + '</section>' : '';
 
   area.innerHTML = '<div class="ops-back">' + action('Voltar para clientes', 'back-clients') + '</div>' +
-    '<section class="panel ops-panel">' + sectionHeading(client.name, client.status === 'provisional' ? 'Cadastro provisório' : 'Cadastro ativo',
-      '<div class="ops-heading-actions">' + action('Gerar contrato', 'client-agreement', client.id) +
-        action('Editar cadastro', 'edit-client', client.id, true) + '</div>') +
-    identity + billing + '</section>' +
-    (ctx.canAccessFinance === false ? '' : clientFinancePanel(ctx, client)) +
+    '<section class="panel ops-panel ops-client-profile"><header class="ops-heading"><div><h1>' + esc(client.name) + '</h1><p>' +
+      (client.status === 'provisional' ? 'Cadastro provisório' : client.status === 'archived' ? 'Cadastro arquivado' : 'Cadastro ativo') +
+    '</p></div></header>' +
+    (showFinance ? clientFinancePanel(ctx, client) : '') + '</section>' +
+    '<details class="panel ops-panel ops-client-registration"' + (showFinance ? '' : ' open') + '>' +
+      '<summary>Dados cadastrais</summary>' + identity + billing +
+      (showFinance && client.billingNote ? '<p class="ops-finance-payer">' + esc(client.billingNote) + '</p>' : '') +
+      '<div class="ops-panel-actions">' + action('Gerar contrato', 'client-agreement', client.id) +
+        action('Editar cadastro', 'edit-client', client.id) + '</div></details>' +
     '<section class="panel ops-panel">' +
     sectionHeading('Atendimentos', pending.length + (pending.length === 1 ? ' item pendente no checklist' : ' itens pendentes nos checklists'), action('Novo atendimento', 'new-process', client.id)) +
     (related.length ? '<ul class="ops-related">' + related.map(process => '<li><div><strong>' + esc(process.title) + '</strong><small>' + esc(process.nextAction) + '</small></div>' +
