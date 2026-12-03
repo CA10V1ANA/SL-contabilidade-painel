@@ -113,19 +113,39 @@ function searchKey(value) {
 
 function renderTitles(titles, canWrite, view, projected) {
   if (!titles.length) return empty('Ajuste os filtros ou crie um lançamento para esta lista.');
-  const rows = titles.map(title => {
+  const layout = titles.map(title => {
+    const id = e(title.id);
+    const party = e(title.party);
+    const description = e(title.description);
     const payment = title.direction === 'receber' ? 'Registrar recebimento' : 'Registrar pagamento';
-    return `<tr>
-      <td><button type="button" class="fin-row-link" data-title="${e(title.id)}">${e(title.party)}</button><small>${e(title.description)}</small></td>
+    const active = title.remaining > 0 && canWrite;
+    const action = (mobile = false) => `<button type="button" class="button button-secondary fin-small-button" ${active ? 'data-pay' : 'data-title'}="${id}">${active ? payment : 'Ver detalhes'}${mobile ? `<span class="sr-only"> · ${party}</span>` : ''}</button>`;
+    const partyLink = `<button type="button" class="fin-row-link" data-title="${id}">${party}</button>`;
+    const badges = `<div class="fin-badges">${titleStatus(title)}</div>`;
+    const dueDate = e(shortDate(title.dueDate));
+    const expected = projected ? `<small>Previsão em ${e(shortDate(title.expectedDate || title.dueDate))}</small>` : '';
+    const row = `<tr>
+      <td>${partyLink}<small>${description}</small></td>
       <td>${e(title.category)}${view === 'all' ? `<small>${title.direction === 'receber' ? 'A receber' : 'A pagar'}</small>` : ''}</td>
-      <td>${e(shortDate(title.dueDate))}${title.overdue ? '<small class="fin-overdue-text">Em atraso</small>' : ''}${projected ? `<small>Previsão em ${e(shortDate(title.expectedDate || title.dueDate))}</small>` : ''}</td>
+      <td>${dueDate}${title.overdue ? '<small class="fin-overdue-text">Em atraso</small>' : ''}${expected}</td>
       ${cellAmount(title.amount)}${cellAmount(title.settled)}${cellAmount(title.remaining, true)}
-      <td><div class="fin-badges">${titleStatus(title)}</div></td>
-      <td class="fin-row-action">${title.remaining > 0 && canWrite ? `<button type="button" class="button button-secondary fin-small-button" data-pay="${e(title.id)}">${payment}</button>` : `<button type="button" class="button button-secondary fin-small-button" data-title="${e(title.id)}">Ver detalhes</button>`}</td>
+      <td>${badges}</td>
+      <td class="fin-row-action">${action()}</td>
     </tr>`;
-  }).join('');
+    const item = `<li class="fin-title-item">
+      <div class="fin-title-identity">${partyLink}<small>${description}</small></div>
+      ${badges}
+      <dl class="fin-title-facts">
+        <div><dt>Vencimento</dt><dd>${dueDate}${expected}</dd></div>
+        <div><dt>${view === 'all' ? (title.direction === 'receber' ? 'A receber' : 'A pagar') : 'Em aberto'}</dt><dd>${money(title.remaining)}</dd></div>
+      </dl>
+      <div class="fin-title-action">${action(true)}</div>
+    </li>`;
+    return { row, item };
+  });
   const headings = view === 'receivable' ? ['Cliente / descrição', 'Cobrado', 'Recebido'] : view === 'payable' ? ['Fornecedor / descrição', 'Valor', 'Pago'] : ['Cliente ou fornecedor', 'Valor', 'Liquidado'];
-  return table([[headings[0]], ['Categoria'], ['Vencimento'], [headings[1], true], [headings[2], true], ['Em aberto', true], ['Situação'], ['Ação']], rows);
+  return `<div class="fin-title-table">${table([[headings[0]], ['Categoria'], ['Vencimento'], [headings[1], true], [headings[2], true], ['Em aberto', true], ['Situação'], ['Ação']], layout.map(entry => entry.row).join(''))}</div>
+    <ul class="fin-title-list" role="list" aria-label="Lançamentos financeiros">${layout.map(entry => entry.item).join('')}</ul>`;
 }
 
 function movementLabel(entry) {
@@ -170,6 +190,7 @@ export function mountFinance(root, ctx) {
   const sourceFilters = ctx.filters ?? {};
   const retained = retainedScopes.get(sourceFilters);
   let scope = { ...(retained?.scope ?? sourceFilters) };
+  let filtersOpen = retained?.filtersOpen ?? false;
   const reference = scope.reference || ctx.reference || localDate();
   const historical = reference < localDate();
   const canWrite = !historical && ctx.canEdit !== false;
@@ -239,6 +260,12 @@ export function mountFinance(root, ctx) {
         ${canWrite ? '<button type="button" class="button button-primary" data-setup-account>Configurar primeira conta</button>' : ''}</div>`;
       return;
     }
+    const secondaryFields = [
+      isTitleList ? `<label><span>${direction === 'receber' ? 'Serviço' : 'Categoria'}</span><select name="category">${option('', 'Todas')}${categoryOptions.map(item => option(item, item, scope.category)).join('')}</select></label>` : '',
+      view !== 'audit' ? `<label><span>Conta</span><select name="accountId">${option('', 'Todas as contas')}${accountOptions(finance, scope.accountId)}</select></label>` : '',
+      showDates ? `<label><span>${isTitleList ? 'Vencimento de' : 'Data inicial'}</span><input type="date" name="start" value="${e(scope.start ?? '')}" aria-label="${isTitleList ? 'Vencimento a partir de' : 'Data inicial'}"></label>
+        <label><span>${isTitleList ? 'Vencimento até' : 'Data final'}</span><input type="date" name="end" value="${e(scope.end ?? '')}"></label>` : '',
+    ].join('');
     content.innerHTML = `<header class="fin-section-header">
         <div><h2>${e(currentTitle)}</h2><p>${e(currentNote)}</p></div>
         ${receipts ? '<button type="button" class="button button-secondary fin-small-button" data-service-charges>Ver cobranças do atendimento</button>' :
@@ -249,19 +276,28 @@ export function mountFinance(root, ctx) {
       ${historical ? `<p class="fin-reference">Consulta histórica em ${e(shortDate(reference))}. As baixas ficam disponíveis na posição de hoje.</p>` : ''}
       <form class="fin-filters" aria-label="Filtros de lançamentos">
         <label class="fin-search"><span>Busca</span><span class="fin-input-icon">${icon('search', 17)}<input type="search" name="query" placeholder="Cliente, empresa ou descrição" value="${e(scope.query ?? '')}"></span></label>
-        ${isTitleList ? `<label><span>${direction === 'receber' ? 'Serviço' : 'Categoria'}</span><select name="category">${option('', 'Todas')}${categoryOptions.map(item => option(item, item, scope.category)).join('')}</select></label><label><span>Situação</span><select name="status">${option('', 'Todas')}${[['em-aberto','Em aberto'],['parcial','Parcial'],['vencido','Vencido'],['liquidado','Liquidado'],['cancelado','Cancelado ou substituído']].map(([value,label]) => option(value,label,scope.status)).join('')}</select></label>` : ''}
-        ${view !== 'audit' ? `<label><span>Conta</span><select name="accountId">${option('', 'Todas as contas')}${accountOptions(finance, scope.accountId)}</select></label>` : ''}
-        ${showDates ? `<label><span>${isTitleList ? 'Vencimento de' : 'Data inicial'}</span><input type="date" name="start" value="${e(scope.start ?? '')}" aria-label="${isTitleList ? 'Vencimento a partir de' : 'Data inicial'}"></label>
-        <label><span>${isTitleList ? 'Vencimento até' : 'Data final'}</span><input type="date" name="end" value="${e(scope.end ?? '')}"></label>` : ''}
+        ${isTitleList ? `<label class="fin-status"><span>Situação</span><select name="status">${option('', 'Todas')}${[['em-aberto','Em aberto'],['parcial','Parcial'],['vencido','Vencido'],['liquidado','Liquidado'],['cancelado','Cancelado ou substituído']].map(([value,label]) => option(value,label,scope.status)).join('')}</select></label>` : ''}
+        ${secondaryFields ? `<details class="fin-filters-more"${filtersOpen ? ' open' : ''}>
+          <summary>${icon('sliders-horizontal', 17)} Mais filtros <span class="fin-filter-count" hidden></span>${icon('chevron-down', 16)}</summary>
+          <div class="fin-filters-extra">${secondaryFields}</div>
+        </details>` : ''}
       </form>
       <div class="fin-result"></div>`;
 
     const form = content.querySelector('form');
     const result = content.querySelector('.fin-result');
+    const more = form.querySelector('.fin-filters-more');
+    const extraControls = [...(more?.querySelectorAll('input, select') ?? [])];
+    const filterCount = more?.querySelector('.fin-filter-count');
 
     function updateResults() {
       const fields = Object.fromEntries(new FormData(form));
       Object.assign(scope, fields);
+      if (filterCount) {
+        const count = extraControls.filter(control => control.value && control.value !== 'all').length;
+        filterCount.textContent = count === 1 ? '1 ativo' : `${count} ativos`;
+        filterCount.hidden = count === 0;
+      }
       const filters = { ...scope, direction, reference };
       if (showDates && scope.start && scope.end && scope.start > scope.end) {
         result.innerHTML = '<p class="fin-reference" role="alert">A data inicial precisa ser anterior ou igual à data final.</p>';
@@ -323,11 +359,15 @@ export function mountFinance(root, ctx) {
 
     form.addEventListener('submit', event => event.preventDefault());
     form.addEventListener('input', updateResults);
+    more?.addEventListener('toggle', () => {
+      if (more.isConnected) filtersOpen = more.open;
+    });
     content.querySelector('[data-service-charges]')?.addEventListener('click', () => {
       ctx.navigate('financeiro', { clientId: scope.clientId, serviceId: scope.serviceId });
     });
     content.querySelector('[data-clear-scope]')?.addEventListener('click', () => {
       scope = {};
+      filtersOpen = false;
       if (view === 'all') view = 'receivable';
       render();
       content.querySelector('input')?.focus();
@@ -342,7 +382,7 @@ export function mountFinance(root, ctx) {
       await ctx.updateState(current => {
         const next = structuredClone(current.finance);
         saved = write(next);
-        retainedScopes.set(sourceFilters, { scope: { ...scope }, view });
+        retainedScopes.set(sourceFilters, { scope: { ...scope }, view, filtersOpen });
         announcement = message;
         return { ...current, finance: next };
       });
@@ -729,6 +769,7 @@ export function mountFinance(root, ctx) {
     }
     view = tab.dataset.tab;
     scope = { reference, accountId: scope.accountId };
+    filtersOpen = false;
     render();
     nav.querySelector('[aria-pressed="true"]')?.focus();
   });
