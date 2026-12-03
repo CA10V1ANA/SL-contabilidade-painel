@@ -2,6 +2,7 @@ import { icon } from './icons.js';
 import { escapeHtml as esc } from './shared.js';
 import { openServiceAgreement } from './business-documents.js';
 import { hasActiveTitle } from './finance.js';
+import { activeProcesses, agendaRows } from './agenda.js';
 
 const stages = {
   new: 'Novo',
@@ -69,7 +70,6 @@ const openingItems = [
   ['contacts', 'Telefone e e-mail'],
 ];
 
-const closedStages = ['done', 'cancelled'];
 const completedItems = ['approved', 'notApplicable'];
 const dateLabel = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric' });
 const timestampLabel = new Intl.DateTimeFormat('pt-BR', {
@@ -163,19 +163,8 @@ export function createOperations(reference = today()) {
   return { clients, services, processes, tasks };
 }
 
-function agendaRows(operations, reference) {
-  const company = id => operations.clients.find(client => client.id === id)?.name || 'Escritório';
-  const processDates = operations.processes.filter(process => !closedStages.includes(process.status)).map(process => ({
-    id: process.id, processId: process.id, clientId: process.clientId, title: process.nextAction,
-    company: company(process.clientId), date: process.dueDate, owner: process.owner, status: 'open',
-  }));
-  return [...processDates, ...operations.tasks.map(task => ({ ...task, company: company(task.clientId) }))]
-    .map(row => ({ ...row, status: row.status === 'open' && row.date < reference ? 'overdue' : row.status }))
-    .sort((left, right) => left.date.localeCompare(right.date));
-}
-
 export function operationSummary(operations, reference = today()) {
-  const active = operations.processes.filter(process => !closedStages.includes(process.status));
+  const active = activeProcesses(operations);
   const agenda = agendaRows(operations, reference).filter(row => row.status !== 'done');
   return {
     awaitingDocuments: active.filter(process => process.status === 'waiting').length,
@@ -412,8 +401,27 @@ function renderServices(area, ctx) {
   update();
 }
 
+function renderTask(area, ctx, reference, taskId) {
+  const task = agendaRows(ctx.state.operations, reference).find(row => !row.processId && row.id === taskId);
+  const back = '<div class="ops-back">' + action('Voltar para a agenda', 'back-agenda') + '</div>';
+  if (!task) {
+    area.innerHTML = back + '<section class="panel ops-panel">' +
+      sectionHeading('Tarefa indisponível', 'Esta tarefa não está mais disponível na agenda.') + '</section>';
+    return;
+  }
+
+  const taskAction = ctx.canEdit === false ? '' : action(task.status === 'done' ? 'Reabrir tarefa' : 'Concluir tarefa', 'toggle-task', task.id, true);
+  area.innerHTML = back + '<section class="panel ops-panel">' + sectionHeading(task.title, task.company, taskAction) +
+    '<div class="ops-current">' + agendaBadge(task, reference) + '</div>' +
+    details([['Responsável', task.owner], ['Prazo', displayDate(task.date)]]) + '</section>';
+}
+
 function renderAgenda(area, ctx) {
   const reference = ctx.reference || today();
+  if (ctx.filters?.taskId) {
+    renderTask(area, ctx, reference, ctx.filters.taskId);
+    return;
+  }
   area.innerHTML = '<section class="panel ops-panel">' +
     sectionHeading('Prazos operacionais', 'Tarefas e próximas ações dos atendimentos.', action('Nova tarefa', 'new-task', '', true)) +
     '<div class="ops-toolbar">' + searchBox('Buscar na agenda', 'Buscar ação, empresa ou responsável') +
@@ -845,6 +853,7 @@ async function handleAction(area, ctx, button) {
     case 'client-finance': ctx.navigate('financeiro', { clientId: id }); break;
     case 'back-services': ctx.navigate('servicos'); break;
     case 'process-detail': ctx.navigate('servicos', { processId: id }); break;
+    case 'back-agenda': ctx.navigate('agenda'); break;
     case 'catalog': ctx.navigate('servicos', { view: 'catalogo' }); break;
     case 'process-receipts':
       if (process) ctx.navigate('financeiro', { clientId: process.clientId, serviceId: process.id, receipts: true });

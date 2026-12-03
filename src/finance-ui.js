@@ -617,7 +617,7 @@ export function mountFinance(root, ctx) {
     dialog.showModal();
   }
 
-  function openDetails(id, conflict = '') {
+  function openDetails(id, conflict = '', movementId = '') {
     const data = currentState().finance;
     const title = getTitle(data, id, reference);
     if (!title) return;
@@ -644,7 +644,8 @@ export function mountFinance(root, ctx) {
       ${title.movements.length ? `<ul class="fin-history">${title.movements.map(entry => {
         const isReversal = entry.kind === 'reversal';
         const canReverse = permission && !isReversal && !reversed.has(entry.id) && !entry.reversed;
-        return `<li><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${!entry.reversed && canIssueReceipt(entry) ? receiptButton(entry.id) : ''}${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
+        const target = entry.id === movementId ? ' data-notified-movement tabindex="-1"' : '';
+        return `<li${target}><div><strong>${e(movementLabel({ ...entry, direction: title.direction }))} · ${money(Math.abs(entry.amount))}</strong><small>${e(shortDate(entry.date))} · ${e(accounts[entry.accountId] ?? '')} · ${e(entry.author ?? '')}</small>${entry.reason ? `<small>Motivo: ${e(entry.reason)}</small>` : ''}${entry.reconciledDate ? `<small>Conferido em ${e(shortDate(entry.reconciledDate))} por ${e(entry.reconciledBy ?? '')}</small>` : ''}${isReversal && entry.originalId ? `<small>Referência: ${e(entry.originalId)}</small>` : ''}</div><div class="fin-history-actions">${!entry.reversed && canIssueReceipt(entry) ? receiptButton(entry.id) : ''}${canReverse && !entry.reconciledDate ? `<button type="button" class="fin-text-button" data-reconcile="${e(entry.id)}">Conferir</button>` : ''}${canReverse ? `<button type="button" class="fin-text-button fin-danger" data-reverse="${e(entry.id)}">Estornar</button>` : ''}</div></li>`;
       }).join('')}</ul>` : '<p class="fin-muted">Nenhuma baixa registrada.</p>'}
       <p class="fin-error" role="alert" hidden></p>
       ${permission && !cancellation && !canCorrect ? '<p class="fin-muted">Para corrigir ou cancelar este lançamento, estorne as baixas ativas no histórico acima.</p>' : ''}
@@ -659,6 +660,9 @@ export function mountFinance(root, ctx) {
       openPayment(title);
     });
     dialog.showModal();
+    const notifiedMovement = body.querySelector('[data-notified-movement]');
+    notifiedMovement?.focus({ preventScroll: true });
+    notifiedMovement?.scrollIntoView({ block: 'center' });
     body.addEventListener('click', async event => {
       const related = event.target.closest('[data-related-title]');
       if (related) {
@@ -749,6 +753,6 @@ export function mountFinance(root, ctx) {
       view = 'accounts';
       render();
       openNewAccount();
-    } else openDetails(sourceFilters.titleId);
+    } else openDetails(sourceFilters.titleId, '', sourceFilters.movementId);
   }
 }

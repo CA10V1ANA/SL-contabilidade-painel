@@ -15,6 +15,8 @@ import { AccountDialog, UsersPanel } from './UsersPanel';
 import { createPreviewStore } from './preview';
 import type { PreviewStore } from './preview';
 import { PreviewDataPanel } from './PreviewDataPanel';
+import { Notifications } from './Notifications';
+import { buildNotifications } from './notification-rules.js';
 import logo from '../assets/sl.svg';
 
 export type DemoState = {
@@ -149,6 +151,10 @@ function Dashboard(session: DashboardSession) {
   const [envelope, setEnvelope] = useState<Envelope | null>(null);
   const [error, setError] = useState('');
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationRefresh, setNotificationRefresh] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [notificationSnapshot, setNotificationSnapshot] = useState<Envelope | null>(null);
+  const [notificationDate, setNotificationDate] = useState(localDate);
   const [overviewQuery, setOverviewQuery] = useState(initialQuery);
   const [reportQuery, setReportQuery] = useState(initialQuery);
   const connection = useRef<Envelope | null>(null);
@@ -173,7 +179,7 @@ function Dashboard(session: DashboardSession) {
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
-    const syncRoute = () => { setRoute(readRoute()); setMobileMenu(false); };
+    const syncRoute = () => { setRoute(readRoute()); setMobileMenu(false); setNotificationsOpen(false); };
     window.addEventListener('popstate', syncRoute);
     return () => window.removeEventListener('popstate', syncRoute);
   }, []);
@@ -202,6 +208,7 @@ function Dashboard(session: DashboardSession) {
     if (next !== location.hash) history.pushState(null, '', next);
     setRoute({ page, filters });
     setMobileMenu(false);
+    setNotificationsOpen(false);
     window.scrollTo(0, 0);
     requestAnimationFrame(() => main.current?.focus({ preventScroll: true }));
   }, []);
@@ -241,6 +248,41 @@ function Dashboard(session: DashboardSession) {
     }
   }, [page, onExpired, preview]);
 
+  useEffect(() => {
+    if (notificationsOpen) setNotificationDate(localDate());
+    if (preview) return;
+    let active = true;
+    let checking = false;
+    async function syncNotifications() {
+      if (!connection.current || checking || document.hidden) return;
+      checking = true;
+      setNotificationDate(localDate());
+      if (notificationsOpen) setNotificationRefresh('loading');
+      try {
+        const result = await api<Envelope>('/api/demo');
+        if (!active) return;
+        if (connection.current && result.revision > connection.current.revision) {
+          setNotificationSnapshot(previous => previous && previous.revision >= result.revision ? previous : result);
+        }
+        if (notificationsOpen) setNotificationRefresh('idle');
+      } catch (failure) {
+        if (!active || !notificationsOpen) return;
+        if (failure instanceof ApiError && failure.status === 401) onExpired?.();
+        setNotificationRefresh('error');
+      } finally {
+        checking = false;
+      }
+    }
+    if (notificationsOpen) void syncNotifications();
+    const timer = window.setInterval(syncNotifications, 60_000);
+    document.addEventListener('visibilitychange', syncNotifications);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncNotifications);
+    };
+  }, [notificationsOpen, onExpired, preview]);
+
   useEffect(() => { document.title = `${pages[page].label} · SL Contabilidade`; }, [page]);
   const state = useMemo(() => workspace(envelope), [envelope]);
   const getState = useCallback(() => workspace(connection.current), []);
@@ -248,6 +290,10 @@ function Dashboard(session: DashboardSession) {
   const canEditFinance = profile === 'admin' || profile === 'finance';
   const canEditOperations = profile === 'admin' || profile === 'operations';
   const isPreview = Boolean(preview);
+  const newerSnapshot = notificationSnapshot && envelope && notificationSnapshot.revision > envelope.revision ? notificationSnapshot : null;
+  const notificationGroups = useMemo(() => buildNotifications(newerSnapshot ? workspace(newerSnapshot) : state, {
+    canAccessFinance, reference: notificationDate,
+  }), [newerSnapshot, state, canAccessFinance, notificationDate]);
   const context: ModuleContext = useMemo(() => ({
     state, filters, actor: user.name, reference: localDate(), isPreview,
     canEdit: page === 'financeiro' ? canEditFinance : canEditOperations,
@@ -255,6 +301,14 @@ function Dashboard(session: DashboardSession) {
   }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, getState, updateState, navigate]);
   const openAccount = () => accountDialog.current?.showModal();
   const initials = user.name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
+
+  const openNotification: Navigate = (target, targetFilters) => {
+    if (newerSnapshot && connection.current && newerSnapshot.revision > connection.current.revision && !saving.current) {
+      connection.current = newerSnapshot;
+      setEnvelope(newerSnapshot);
+    }
+    navigate(target, targetFilters);
+  };
 
   function menuLink(event: MouseEvent<HTMLAnchorElement>, target: Page) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -325,6 +379,10 @@ function Dashboard(session: DashboardSession) {
         </div>
         <div className="topbar-right">
           {preview && <span className="preview-tag">Dados fictícios</span>}
+          {envelope && !error && <Notifications groups={notificationGroups}
+            storagePrefix={isPreview ? null : `sl:notification-read:${user.id}:`}
+            open={notificationsOpen} onOpenChange={setNotificationsOpen} refreshStatus={notificationRefresh}
+            onNavigate={openNotification} routeUrl={routeUrl} canAccessFinance={canAccessFinance} />}
           <button className="profile-button" onClick={openAccount} aria-label={preview ? 'Sobre a demonstração' : `Minha conta · ${user.name}`}>
             <span className="avatar" aria-hidden="true">{initials}</span><span className="profile-text"><strong>{user.name}</strong><small>{roleLabels[profile]}</small></span><Icon name="chevron-down" size={15} />
           </button>

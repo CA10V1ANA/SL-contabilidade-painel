@@ -101,6 +101,7 @@
 .fin-detail-grid div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .fin-history { margin: 0; padding: 0; list-style: none; }
 .fin-history li { display: flex; justify-content: space-between; align-items: start; gap: 7px 16px; padding: 10px 0; border-bottom: 1px solid var(--fin-line); font-size: .875rem; }
+.fin-history li[data-notified-movement] { padding-inline: 8px; border-radius: 8px; background: #e9eeff; outline-offset: -2px; }
 .fin-history-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 4px 12px; }
 .fin-text-button { min-height: 38px; }
 .fin-error, .fin-conflict { padding: 9px 11px; margin: 12px 0 3px; border-radius: 6px; background: #fff0ea; color: #9e3328; font-size: .875rem; }
