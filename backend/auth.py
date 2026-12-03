@@ -18,19 +18,15 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
-from . import mfa
 from .database import connect
 
 Role = Literal['admin', 'finance', 'operations', 'reader']
-SessionMfa = Literal['none', 'challenge', 'verified']
-MfaStatus = Literal['not_required', 'enrollment_required', 'verification_required', 'verified']
 router = APIRouter()
 _schema = Path(__file__).with_name('auth_schema.sql')
 _security_log = logging.getLogger('backend.security')
 _account_lock = 861308405
 _account_limit = 3
 _session_seconds = 8 * 60 * 60
-_mfa_challenge_seconds = 10 * 60
 _rate_window_seconds = 15 * 60
 _password_slots = BoundedSemaphore(2)
 _dummy_hash = 'scrypt$1$' + ('a7' * 16) + '$' + ('00' * 32)
@@ -40,7 +36,6 @@ _domain_label = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', re.ASCII)
 _vercel_hostname = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app', re.ASCII)
 _public_columns = 'id, name, email, role, active, must_change_password'
 _invalid_credentials = 'E-mail ou senha incorretos.'
-_mfa_required = 'Conclua a verificação em duas etapas para continuar.'
 _session_changed = 'Sua sessão mudou. Entre novamente.'
 Name = Annotated[str, Field(min_length=2, max_length=100)]
 SubmittedPassword = Annotated[str, Field(min_length=1, max_length=128)]
@@ -135,10 +130,6 @@ class EmailChange(Input):
     email: AccountEmail
 
 
-class MfaCode(Input):
-    code: str = Field(min_length=1, max_length=64, repr=False)
-
-
 class PublicUser(BaseModel):
     id: UUID
     name: str
@@ -146,17 +137,6 @@ class PublicUser(BaseModel):
     role: Role
     active: bool
     mustChangePassword: bool
-    mfaStatus: MfaStatus = 'not_required'
-
-
-class MfaEnrollment(BaseModel):
-    secret: str = Field(repr=False)
-    uri: str = Field(repr=False)
-
-
-class MfaEnrolled(BaseModel):
-    user: PublicUser
-    recoveryCodes: list[str] = Field(repr=False)
 
 
 class InitialSetupClosed(Exception):
@@ -218,13 +198,9 @@ def _session_hash(request: Request) -> bytes | None:
     return None
 
 
-def _session_duration(state: SessionMfa) -> int:
-    return _mfa_challenge_seconds if state == 'challenge' else _session_seconds
-
-
-def _write_cookie(request: Request, response: Response, token: str, *, mfa_state: SessionMfa = 'none'):
+def _write_cookie(request: Request, response: Response, token: str):
     response.set_cookie(
-        _cookie_name(request), token, max_age=_session_duration(mfa_state), path='/',
+        _cookie_name(request), token, max_age=_session_seconds, path='/',
         secure=_secure_cookie(request), httponly=True, samesite='strict',
     )
 
@@ -258,27 +234,22 @@ def _no_store(response: Response):
     response.headers['Cache-Control'] = 'no-store'
 
 
-def _public(row: dict, *, mfa_state: SessionMfa = 'none') -> PublicUser:
-    status: MfaStatus = 'not_required'
-    if row['role'] == 'admin':
-        status = 'enrollment_required'
-        if row.get('mfa_enrolled'):
-            status = 'verified' if mfa_state == 'verified' else 'verification_required'
+def _public(row: dict) -> PublicUser:
     return PublicUser(
         id=row['id'], name=row['name'], email=row['email'], role=row['role'],
-        active=row['active'], mustChangePassword=row['must_change_password'], mfaStatus=status,
+        active=row['active'], mustChangePassword=row['must_change_password'],
     )
 
 
-def _issue_session(connection: Connection, user_id: UUID, *, mfa_state: SessionMfa = 'none') -> str:
+def _issue_session(connection: Connection, user_id: UUID) -> str:
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode('ascii')).digest()
     connection.execute(
-        'INSERT INTO sl_user_session_v2 (token_hash, user_id, expires_at, mfa_state) '
-        'VALUES (%s, %s, now() + make_interval(secs => %s), %s)',
-        (token_hash, user_id, _session_duration(mfa_state), mfa_state),
+        'INSERT INTO sl_user_session_v3 (token_hash, user_id, expires_at) '
+        'VALUES (%s, %s, now() + make_interval(secs => %s))',
+        (token_hash, user_id, _session_seconds),
     )
-    connection.execute('DELETE FROM sl_user_session_v2 WHERE user_id = %s AND expires_at <= now()', (user_id,))
+    connection.execute('DELETE FROM sl_user_session_v3 WHERE user_id = %s AND expires_at <= now()', (user_id,))
     return token
 
 
@@ -289,22 +260,17 @@ def _get_session_user(request: Request) -> PublicUser:
     initialize_auth()
     with connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(
-            'SELECT u.id, u.name, u.email, u.role, u.active, u.must_change_password, '
-            's.mfa_state, m.user_id IS NOT NULL AS mfa_enrolled '
-            'FROM sl_user_session_v2 AS s JOIN sl_user_account AS u ON u.id = s.user_id '
-            'LEFT JOIN sl_admin_mfa AS m ON m.user_id = u.id '
-            'WHERE s.token_hash = %s AND s.expires_at > now() AND u.active '
-            "AND ((u.role = 'admin' AND s.mfa_state <> 'none') OR (u.role <> 'admin' AND s.mfa_state = 'none'))",
+            'SELECT u.id, u.name, u.email, u.role, u.active, u.must_change_password '
+            'FROM sl_user_session_v3 AS s JOIN sl_user_account AS u ON u.id = s.user_id '
+            'WHERE s.token_hash = %s AND s.expires_at > now() AND u.active',
             (token_hash,),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=401, detail='Sua sessão expirou. Entre novamente.')
-    return _public(row, mfa_state=row['mfa_state'])
+    return _public(row)
 
 
 def get_current_user(user: Annotated[PublicUser, Depends(_get_session_user)]) -> PublicUser:
-    if user.role == 'admin' and user.mfaStatus != 'verified':
-        raise HTTPException(status_code=403, detail=_mfa_required)
     if user.mustChangePassword:
         raise HTTPException(status_code=403, detail='Defina uma nova senha para acessar o painel.')
     return user
@@ -316,32 +282,23 @@ def require_admin(user: Annotated[PublicUser, Depends(get_current_user)]) -> Pub
     return user
 
 
-def _hold_live_session(connection: Connection, request: Request, user_id: UUID, mfa_state: SessionMfa) -> bool:
+def _hold_live_session(connection: Connection, request: Request, user_id: UUID) -> bool:
     return connection.execute(
-        'SELECT 1 FROM sl_user_session_v2 '
-        'WHERE token_hash = %s AND user_id = %s AND expires_at > clock_timestamp() AND mfa_state = %s FOR SHARE',
-        (_session_hash(request), user_id, mfa_state),
+        'SELECT 1 FROM sl_user_session_v3 '
+        'WHERE token_hash = %s AND user_id = %s AND expires_at > clock_timestamp() FOR SHARE',
+        (_session_hash(request), user_id),
     ).fetchone() is not None
 
 
-def _access_mfa_state(user: PublicUser) -> SessionMfa:
-    if user.role == 'admin':
-        if user.mfaStatus != 'verified':
-            raise HTTPException(status_code=403, detail=_mfa_required)
-        return 'verified'
-    return 'none'
-
-
 def recheck_user_for_access(connection: Connection, request: Request, user: PublicUser) -> PublicUser:
-    stage = _access_mfa_state(user)
     with connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(f'SELECT {_public_columns} FROM sl_user_account WHERE id = %s FOR SHARE', (user.id,)).fetchone()
     if (
         not row or not row['active'] or row['must_change_password'] or row['role'] != user.role
-        or not _hold_live_session(connection, request, user.id, stage)
+        or not _hold_live_session(connection, request, user.id)
     ):
         raise HTTPException(status_code=401, detail=_session_changed)
-    return user.model_copy(update={'name': row['name'], 'email': row['email']})
+    return _public(row)
 
 
 def _client_bucket(request: Request) -> str:
@@ -408,13 +365,7 @@ def _create_user(connection: Connection, identity: Identity, role: Role, encoded
         ).fetchone()
 
 
-def _has_mfa(connection: Connection, user_id: UUID) -> bool:
-    return connection.execute('SELECT 1 FROM sl_admin_mfa WHERE user_id = %s', (user_id,)).fetchone() is not None
-
-
 def create_first_admin(identity: Identity, *, with_session: bool = False) -> tuple[PublicUser, str | None]:
-    if with_session:
-        mfa.configured_cipher()
     initialize_auth()
     encoded = hash_password(identity.password)
     with connect() as connection:
@@ -424,12 +375,12 @@ def create_first_admin(identity: Identity, *, with_session: bool = False) -> tup
             raise InitialSetupClosed
         created = _create_user(connection, identity, 'admin', encoded, temporary=False)
         user = _public(created)
-        token = _issue_session(connection, user.id, mfa_state='challenge') if with_session else None
+        token = _issue_session(connection, user.id) if with_session else None
     _security_log.warning('security_event=initial_admin_created account_id=%s', user.id)
     return user, token
 
 
-def reset_admin_password(payload: AdminPasswordReset, *, reset_mfa: bool = False) -> bool:
+def reset_admin_password(payload: AdminPasswordReset) -> bool:
     initialize_auth()
     encoded = hash_password(payload.password)
     with connect() as connection:
@@ -441,9 +392,7 @@ def reset_admin_password(payload: AdminPasswordReset, *, reset_mfa: bool = False
         if account is None:
             return False
         _revoke_sessions(connection, account[0])
-        if reset_mfa:
-            connection.execute('DELETE FROM sl_admin_mfa WHERE user_id = %s', (account[0],))
-    _security_log.warning('security_event=admin_password_reset account_id=%s reset_mfa=%s', account[0], reset_mfa)
+    _security_log.warning('security_event=admin_password_reset account_id=%s', account[0])
     return True
 
 
@@ -483,7 +432,7 @@ def setup(identity: Identity, request: Request, response: Response) -> PublicUse
     except InitialSetupClosed:
         raise HTTPException(status_code=409, detail='A conta inicial já foi configurada.') from None
     _no_store(response)
-    _write_cookie(request, response, token, mfa_state='challenge')
+    _write_cookie(request, response, token)
     return user
 
 
@@ -503,20 +452,14 @@ def login(payload: Login, request: Request, response: Response) -> PublicUser:
         current = cursor.execute('SELECT * FROM sl_user_account WHERE id = %s FOR UPDATE', (row['id'],)).fetchone()
         if not current or not current['active'] or current['password_hash'] != row['password_hash']:
             raise HTTPException(status_code=401, detail=_invalid_credentials)
-        stage: SessionMfa = 'none'
-        if current['role'] == 'admin':
-            mfa.configured_cipher()
-            current['mfa_enrolled'] = _has_mfa(connection, current['id'])
-            stage = 'challenge'
         last_session = _session_hash(request)
         if last_session:
-            connection.execute('DELETE FROM sl_user_session_v2 WHERE token_hash = %s', (last_session,))
-        token = _issue_session(connection, current['id'], mfa_state=stage)
+            connection.execute('DELETE FROM sl_user_session_v3 WHERE token_hash = %s', (last_session,))
+        token = _issue_session(connection, current['id'])
     _no_store(response)
-    _write_cookie(request, response, token, mfa_state=stage)
-    event = 'password_accepted_mfa_pending' if stage == 'challenge' else 'login_succeeded'
-    _security_log.info('security_event=%s account_id=%s', event, current['id'])
-    return _public(current, mfa_state=stage)
+    _write_cookie(request, response, token)
+    _security_log.info('security_event=login_succeeded account_id=%s', current['id'])
+    return _public(current)
 
 
 @router.get('/api/auth/me', response_model=PublicUser)
@@ -532,7 +475,7 @@ def logout(request: Request, response: Response):
     if token_hash:
         initialize_auth()
         with connect() as connection:
-            connection.execute('DELETE FROM sl_user_session_v2 WHERE token_hash = %s', (token_hash,))
+            connection.execute('DELETE FROM sl_user_session_v3 WHERE token_hash = %s', (token_hash,))
     response.delete_cookie(_cookie_name(request), path='/', secure=_secure_cookie(request), httponly=True, samesite='strict')
 
 
@@ -541,7 +484,7 @@ def _verified_password_hash(request: Request, user: PublicUser, password: str) -
     with connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
         current = cursor.execute(
             """
-            SELECT u.password_hash FROM sl_user_account AS u JOIN sl_user_session_v2 AS s ON s.user_id = u.id
+            SELECT u.password_hash FROM sl_user_account AS u JOIN sl_user_session_v3 AS s ON s.user_id = u.id
             WHERE u.id = %s AND s.token_hash = %s AND s.expires_at > now() AND u.active
             """, (user.id, _session_hash(request)),
         ).fetchone()
@@ -551,14 +494,14 @@ def _verified_password_hash(request: Request, user: PublicUser, password: str) -
 
 
 def _revoke_sessions(connection: Connection, user_id: UUID):
-    connection.execute('DELETE FROM sl_user_session_v2 WHERE user_id = %s', (user_id,))
+    connection.execute('DELETE FROM sl_user_session_v3 WHERE user_id = %s', (user_id,))
 
 
-def _rotate_session(connection: Connection, request: Request, user_id: UUID, state: SessionMfa) -> str:
-    if not _hold_live_session(connection, request, user_id, state):
+def _rotate_session(connection: Connection, request: Request, user_id: UUID) -> str:
+    if not _hold_live_session(connection, request, user_id):
         raise HTTPException(status_code=401, detail=_session_changed)
     _revoke_sessions(connection, user_id)
-    return _issue_session(connection, user_id, mfa_state=state)
+    return _issue_session(connection, user_id)
 
 
 @router.post('/api/auth/password', response_model=PublicUser, dependencies=[Depends(require_same_origin)])
@@ -566,10 +509,6 @@ def change_password(
     payload: PasswordChange, request: Request, response: Response,
     user: Annotated[PublicUser, Depends(_get_session_user)],
 ) -> PublicUser:
-    if user.mfaStatus == 'enrollment_required' and user.mustChangePassword:
-        stage: SessionMfa = 'challenge'
-    else:
-        stage = _access_mfa_state(user)
     if payload.newPassword == payload.currentPassword:
         raise HTTPException(status_code=422, detail='Escolha uma senha diferente da atual.')
     previous_hash = _verified_password_hash(request, user, payload.currentPassword)
@@ -582,12 +521,11 @@ def change_password(
         ).fetchone()
         if not row:
             raise HTTPException(status_code=401, detail=_session_changed)
-        token = _rotate_session(connection, request, user.id, stage)
-        row['mfa_enrolled'] = stage == 'verified'
+        token = _rotate_session(connection, request, user.id)
     _no_store(response)
-    _write_cookie(request, response, token, mfa_state=stage)
+    _write_cookie(request, response, token)
     _security_log.warning('security_event=account_password_changed account_id=%s', user.id)
-    return _public(row, mfa_state=stage)
+    return _public(row)
 
 
 @router.patch('/api/auth/email', response_model=PublicUser, dependencies=[Depends(require_same_origin)])
@@ -595,7 +533,6 @@ def change_email(
     payload: EmailChange, request: Request, response: Response,
     user: Annotated[PublicUser, Depends(get_current_user)],
 ) -> PublicUser:
-    stage = _access_mfa_state(user)
     if payload.email == user.email:
         raise HTTPException(status_code=422, detail='Informe um e-mail diferente do atual.')
     previous_hash = _verified_password_hash(request, user, payload.currentPassword)
@@ -610,14 +547,13 @@ def change_email(
             ).fetchone()
             if not row:
                 raise HTTPException(status_code=401, detail=_session_changed)
-            token = _rotate_session(connection, request, user.id, stage)
-            row['mfa_enrolled'] = stage == 'verified'
+            token = _rotate_session(connection, request, user.id)
     except UniqueViolation:
         raise HTTPException(status_code=409, detail='Já existe uma conta com este e-mail.') from None
     _no_store(response)
-    _write_cookie(request, response, token, mfa_state=stage)
+    _write_cookie(request, response, token)
     _security_log.warning('security_event=account_email_changed account_id=%s', user.id)
-    return _public(row, mfa_state=stage)
+    return _public(row)
 
 
 def _admin_write_lock(connection: Connection, admin: PublicUser, request: Request):
@@ -629,7 +565,7 @@ def _admin_write_lock(connection: Connection, admin: PublicUser, request: Reques
         FOR UPDATE
         """, (admin.id,),
     ).fetchone()
-    if not active_admin or not _hold_live_session(connection, request, admin.id, 'verified'):
+    if not active_admin or not _hold_live_session(connection, request, admin.id):
         raise HTTPException(status_code=403, detail='Esta conta não pode mais gerenciar usuários.')
 
 
@@ -638,10 +574,7 @@ def list_users(request: Request, response: Response, admin: Annotated[PublicUser
     _no_store(response)
     with connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
         recheck_user_for_access(connection, request, admin)
-        rows = cursor.execute(
-            f'SELECT {_public_columns}, EXISTS (SELECT 1 FROM sl_admin_mfa m WHERE m.user_id = a.id) AS mfa_enrolled '
-            'FROM sl_user_account a ORDER BY lower(name), email'
-        ).fetchall()
+        rows = cursor.execute(f'SELECT {_public_columns} FROM sl_user_account ORDER BY lower(name), email').fetchall()
     return [_public(row) for row in rows]
 
 
@@ -693,7 +626,6 @@ def update_user(
         revoked = encoded is not None or role != previous['role'] or active != previous['active']
         if revoked:
             _revoke_sessions(connection, user_id)
-        row['mfa_enrolled'] = role == 'admin' and _has_mfa(connection, user_id)
     _no_store(response)
     if revoked:
         _security_log.warning(

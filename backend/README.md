@@ -5,9 +5,9 @@
 1. Crie um projeto dedicado ao painel e desative a Data API nas configurações do Supabase. O FastAPI usa a conexão PostgreSQL diretamente. As tabelas também têm RLS sem políticas para acesso público.
 2. Em **Connect** no Supabase, copie a URI do **Transaction pooler** para `DATABASE_URL` no ambiente de produção da Vercel. Substitua o marcador pela senha do banco codificada para URL e acrescente `?sslmode=require` à URI. Mantenha a variável no servidor. Para o primeiro cadastro pelo terminal, use a URI do **Session pooler** com SSL, no mesmo banco e com o mesmo usuário. As tabelas são criadas pelo backend conforme necessário.
 3. No projeto Vercel conectado a `CA10V1ANA/SL-contabilidade-painel`, configure `SL_SECURE_COOKIES=1`. Defina `SL_TRUSTED_ORIGINS` com a origem HTTPS do painel, sem caminho. Para usar mais de uma origem durante a troca de domínio, separe-as por vírgula. Mantenha `SL_ALLOW_LOCAL_SETUP` desativado. Use um banco separado em Preview quando for preciso testar deploys com persistência.
-4. Configure `SL_MFA_ENCRYPTION_KEY` como variável sensível em Produção. Use uma chave diferente no ambiente que tiver banco de homologação. Crie a primeira conta com o comando da seção abaixo, apontando `DATABASE_URL` para o Supabase do painel. Na implantação de teste, confirme `/api/health`. Cada administrador configura seu próprio autenticador no primeiro acesso. Use um banco novo sem executar `backend.seed_demo` quando for uma instalação nova.
+4. Crie a primeira conta com o comando da seção abaixo, apontando `DATABASE_URL` para o Supabase do painel. Na implantação de teste, confirme `/api/health` e o acesso com e-mail e senha. Use um banco novo sem executar `backend.seed_demo` quando for uma instalação nova.
 
-Se o FastAPI passar para um VPS, o mesmo projeto Supabase pode continuar hospedando o banco. No novo domínio, sirva a interface e `/api` na mesma origem HTTPS e atualize `SL_TRUSTED_ORIGINS`. Preserve a chave de MFA usada com esse banco.
+Se o FastAPI passar para um VPS, o mesmo projeto Supabase pode continuar hospedando o banco. No novo domínio, sirva a interface e `/api` na mesma origem HTTPS e atualize `SL_TRUSTED_ORIGINS`.
 
 ## Rodar localmente
 
@@ -23,8 +23,6 @@ python -m venv .venv
 ```
 
 Para usar um PostgreSQL já disponível, configure `DATABASE_URL` antes de iniciar o FastAPI. O usuário do banco de demonstração precisa criar as tabelas na primeira execução. O Compose usa a porta `5433` no computador e mantém os dados em um volume.
-
-Antes de iniciar a API local, gere `SL_MFA_ENCRYPTION_KEY` em um gerenciador de segredos de desenvolvimento. O valor é uma chave Fernet de 32 bytes, codificada em base64 URL-safe. No PowerShell, para experimentar com um banco descartável, rode `$env:SL_MFA_ENCRYPTION_KEY = (.\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")`. Use a mesma chave entre reinícios quando reutilizar o banco.
 
 Em outro terminal:
 
@@ -68,21 +66,17 @@ Para gerar contratos no painel autenticado, configure `SL_CONTRACT_ISSUER` como 
 
 ### Verificações de segurança
 
-Execute `python -m unittest discover -s tests -p 'test_*.py'` na raiz do projeto. A suíte cobre isolamento por perfil, bloqueio de origens e limites da API, campos dos registros e trilha de auditoria. Para incluir login, sessão e MFA, defina `SL_TEST_DATABASE_URL` com a conexão de um PostgreSQL local descartável. A suíte de integração cria um esquema temporário próprio.
+Execute `python -m unittest discover -s tests -p 'test_*.py'` na raiz do projeto. A suíte cobre isolamento por perfil, bloqueio de origens e limites da API, campos dos registros e trilha de auditoria. Para incluir login e sessões, defina `SL_TEST_DATABASE_URL` com a conexão de um PostgreSQL local descartável. A suíte de integração cria um esquema temporário próprio.
 
-Antes de publicar, teste as origens configuradas, o MFA dos administradores, os contratos e a restauração de backup em homologação. Valide também os registros já existentes no banco, especialmente se houve gravação direta pela API ou pelo PostgreSQL. A validação agora exige os campos previstos pelo painel.
+Antes de publicar, teste as origens configuradas, o login, os contratos e a restauração de backup em homologação. Valide também os registros já existentes no banco, especialmente se houve gravação direta pela API ou pelo PostgreSQL. A validação agora exige os campos previstos pelo painel.
 
-## Autenticação em dois fatores e recuperação de acesso
+## Recuperação de acesso
 
-O perfil Administrador exige um código do aplicativo autenticador depois da senha. No primeiro acesso, o painel mostra um QR Code e, após a confirmação, os códigos de recuperação de uso único. Cada administrador precisa guardá-los em local privado. Se perder o dispositivo, pode entrar com sua senha e um código de recuperação.
-
-Para redefinir uma senha, a pessoa deve procurar o administrador ou responsável pelo painel. Um administrador pode definir uma senha temporária em **Administração → Usuários e acessos**. Se necessário, o operador autorizado do servidor e do PostgreSQL pode redefinir a senha de um administrador pelo terminal. O comando solicita a nova senha temporária sem exibi-la e preserva o segundo fator cadastrado.
+Para redefinir uma senha, a pessoa deve procurar o administrador ou responsável pelo painel. Um administrador pode definir uma senha temporária em **Administração → Usuários e acessos**. Se necessário, o operador autorizado do servidor e do PostgreSQL pode redefinir a senha de um administrador pelo terminal. O comando solicita a nova senha temporária sem exibi-la.
 
 ```powershell
 .\.venv\Scripts\python.exe -m backend.manage_users reset-password --email "conta@empresa.com.br"
 ```
-
-Se um administrador perder o autenticador e todos os códigos de recuperação, o operador autorizado deve confirmar a identidade por um canal conhecido antes de executar `python -m backend.manage_users reset-mfa --email "conta@empresa.com.br"`. Esse comando invalida o autenticador e as sessões, define uma senha temporária e exige novo cadastro do autenticador.
 
 ## Fluxos disponíveis
 

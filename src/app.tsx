@@ -12,8 +12,6 @@ import { Icon, Overview, Reports, initialQuery } from './dashboard';
 import { api, ApiError, roleLabels, WorkspaceConflict } from './api';
 import type { SessionUser } from './api';
 import { ChangePasswordScreen, Login, PreviewWelcome } from './Login';
-import { AdminMfaEnrollment, AdminMfaVerification, MfaAccessUnavailable, RecoveryCodesScreen } from './AdminMfa';
-import type { MfaEnrollment, MfaEnrollmentResult } from './AdminMfa';
 import { AccountDialog, UsersPanel } from './UsersPanel';
 import { createPreviewStore } from './preview';
 import type { PreviewStore } from './preview';
@@ -429,9 +427,6 @@ function App() {
   const [checking, setChecking] = useState(true);
   const [canSetup, setCanSetup] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
-  const needsVerification = user?.role === 'admin' && user.mfaStatus === 'verification_required';
-  const needsEnrollment = user?.role === 'admin' && user.mfaStatus === 'enrollment_required';
 
   useEffect(() => {
     let active = true;
@@ -453,18 +448,12 @@ function App() {
   }, []);
 
   useEffect(() => {
-    let title: string | undefined;
-    if (!user) title = 'Entrar';
-    else if (needsVerification) title = 'Verificar acesso';
-    else if (user.mustChangePassword) title = 'Alterar senha';
-    else if (needsEnrollment) title = 'Configurar verificação em duas etapas';
-    else if (recoveryCodes.length) title = 'Códigos de recuperação';
-    if (title) document.title = `${title} · SL Contabilidade`;
-  }, [user, needsVerification, needsEnrollment, recoveryCodes]);
+    if (!user) document.title = 'Entrar · SL Contabilidade';
+    else if (user.mustChangePassword) document.title = 'Alterar senha · SL Contabilidade';
+  }, [user]);
 
   const onExpired = useCallback(() => {
     setSessionExpired(true);
-    setRecoveryCodes([]);
     setUser(null);
   }, []);
 
@@ -487,7 +476,6 @@ function App() {
       if (!(error instanceof ApiError && error.status === 401)) throw error;
     }
     history.replaceState(null, '', '#visao-geral');
-    setRecoveryCodes([]);
     setUser(null);
     setSessionExpired(false);
   }
@@ -504,33 +492,16 @@ function App() {
     }).catch(expireIfUnauthorized));
   }
 
-  function requestMfa<T>(path: 'enrollment' | 'enrollment/confirm' | 'verify', code?: string): Promise<T> {
-    return api<T>(`/api/auth/mfa/${path}`, {
-      method: 'POST', body: code === undefined ? undefined : { code },
-    }).catch(expireIfUnauthorized);
-  }
-
   if (checking) return <main className="auth-check" role="status"><img src={logo} alt="" width="45" height="45" /> Verificando o acesso…</main>;
   if (!user) return <Login sessionExpired={sessionExpired} onLogin={(email, password) => enter('login', { email, password })}
     canSetup={canSetup} onSetup={(name, email, password) => enter('setup', { name, email, password })} />;
-  if (needsVerification) return <AdminMfaVerification onLogout={logout} onVerify={async (code) => {
-    setUser(await requestMfa<SessionUser>('verify', code));
-  }} />;
   if (user.mustChangePassword) return <ChangePasswordScreen onChangePassword={changePassword} onLogout={logout} />;
-  if (needsEnrollment) return <AdminMfaEnrollment onLogout={logout} onBegin={() => requestMfa<MfaEnrollment>('enrollment')}
-    onConfirm={async (code) => {
-      const result = await requestMfa<MfaEnrollmentResult>('enrollment/confirm', code);
-      setRecoveryCodes(result.recoveryCodes);
-      setUser(result.user);
-    }} />;
-  if (recoveryCodes.length) return <RecoveryCodesScreen codes={recoveryCodes} onContinue={() => setRecoveryCodes([])} />;
-  if (user.role === 'admin' && user.mfaStatus !== 'verified') return <MfaAccessUnavailable onLogout={logout} />;
   return <Dashboard key={user.id} user={user} onExpired={onExpired} onLogout={logout}
     onChangePassword={changePassword} onChangeEmail={changeEmail} />;
 }
 
 const previewUser: SessionUser = {
-  id: 'demonstracao', name: 'Equipe SL', email: '', role: 'admin', mustChangePassword: false, mfaStatus: 'not_required',
+  id: 'demonstracao', name: 'Equipe SL', email: '', role: 'admin', mustChangePassword: false,
 };
 
 function PreviewApp() {

@@ -1,13 +1,13 @@
+import hashlib
 import json
 import os
+import secrets
 from http.cookies import SimpleCookie
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
-import pyotp
-from cryptography.fernet import Fernet
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -32,7 +32,6 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         environment = patch.dict(os.environ, {
             'DATABASE_URL': make_conninfo(dsn, options=f'-c search_path={schema_name}'),
             'VERCEL': '1', 'SL_TRUSTED_ORIGINS': 'https://painel.example', 'SL_ALLOW_LOCAL_SETUP': '1',
-            'SL_MFA_ENCRYPTION_KEY': Fernet.generate_key().decode(),
         })
         environment.start()
         self.addCleanup(environment.stop)
@@ -75,49 +74,33 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual(session['samesite'], 'strict')
         return f'{session.key}={session.value}'
 
-    async def login(self, email, password, mfa_status='not_required'):
+    async def login(self, email, password):
         status, user, headers = await self.request('POST', '/api/auth/login', {'email': email, 'password': password})
         self.assertEqual(status, 200)
-        self.assertEqual(user['mfaStatus'], mfa_status)
+        self.assertEqual(user['email'], email)
         return self.session_cookie(headers)
 
-    async def test_mfa_session_scope_permissions_and_manual_recovery(self):
+    async def test_password_login_permissions_and_manual_recovery(self):
         first = auth.Identity(name='Conta fictícia', email='admin@example.com', password='M3d1r-R0cha-Azul!')
-        auth.create_first_admin(first)
+        administrator, _token = auth.create_first_admin(first)
         snapshot = generate_snapshot()
         snapshot['operations']['clients'][0].update(legalRepresentativeName='Pessoa fictícia', legalRepresentativeCpf='111.111.111-11')
         database.seed_empty_snapshot(snapshot)
         self.assertEqual((await self.request('GET', '/api/demo'))[0], 401)
         self.assertEqual((await self.request('GET', '/api/auth/setup'))[1], {'available': False})
         self.assertEqual((await self.request('POST', '/api/auth/login', {'email': first.email, 'password': first.password}, origin=''))[0], 403)
-        enrollment_path = '/api/auth/mfa/enrollment'
-        verification_path = '/api/auth/mfa/verify'
-        pending = await self.login(first.email, first.password, 'enrollment_required')
-        self.assertEqual((await self.request('GET', '/api/demo', cookie=pending))[0], 403)
-        self.assertEqual((await self.request('GET', '/api/users', cookie=pending))[0], 403)
+        legacy_token = secrets.token_urlsafe(32)
+        with database.connect() as connection:
+            connection.execute('CREATE TABLE sl_user_session_v2 (token_hash bytea, user_id uuid, expires_at timestamptz, mfa_state text)')
+            connection.execute(
+                "INSERT INTO sl_user_session_v2 VALUES (%s, %s, now() + interval '10 minutes', 'challenge')",
+                (hashlib.sha256(legacy_token.encode()).digest(), administrator.id),
+            )
+        legacy_cookie = f'__Host-sl_session={legacy_token}'
+        self.assertEqual((await self.request('GET', '/api/users', cookie=legacy_cookie))[0], 401)
 
-        status, enrollment, _headers = await self.request('POST', enrollment_path, cookie=pending)
-        self.assertEqual(status, 200)
-        self.assertTrue(enrollment['uri'].startswith('otpauth://totp/'))
-        verified_code = pyotp.TOTP(enrollment['secret']).now()
-        status, result, headers = await self.request('POST', enrollment_path + '/confirm', {'code': verified_code}, pending)
-        self.assertEqual(status, 200)
-        self.assertEqual(result['user']['mfaStatus'], 'verified')
-        recovery_code = result['recoveryCodes'][0]
-        admin = self.session_cookie(headers)
-        self.assertNotEqual(admin, pending)
-        self.assertEqual((await self.request('GET', '/api/auth/me', cookie=pending))[0], 401)
-
-        pending = await self.login(first.email, first.password, 'verification_required')
-        self.assertEqual((await self.request('GET', '/api/demo', cookie=pending))[0], 403)
-        self.assertEqual((await self.request('POST', verification_path, {'code': verified_code}, pending))[0], 422)
-        status, result, headers = await self.request('POST', verification_path, {'code': recovery_code}, pending)
-        self.assertEqual(status, 200)
-        self.assertEqual(result['mfaStatus'], 'verified')
-        admin = self.session_cookie(headers)
-
-        pending = await self.login(first.email, first.password, 'verification_required')
-        self.assertEqual((await self.request('POST', verification_path, {'code': recovery_code}, pending))[0], 422)
+        admin = await self.login(first.email, first.password)
+        self.assertEqual((await self.request('GET', '/api/users', cookie=admin))[0], 200)
         status, workspace, _headers = await self.request('GET', '/api/demo', cookie=admin)
         self.assertEqual(status, 200)
         self.assertEqual(workspace['state']['operations']['clients'][0]['legalRepresentativeName'], 'Pessoa fictícia')
@@ -150,7 +133,10 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.request('GET', '/api/users', cookie=finance))[0], 403)
         self.assertEqual((await self.request('GET', '/api/documents/contract-issuer', cookie=finance))[0], 403)
 
-        for method, path in (('GET', 'recovery'), ('POST', 'forgot-password'), ('POST', 'reset-password')):
+        for method, path in (
+            ('GET', 'recovery'), ('POST', 'forgot-password'), ('POST', 'reset-password'),
+            ('POST', 'mfa/enrollment'), ('POST', 'mfa/enrollment/confirm'), ('POST', 'mfa/verify'),
+        ):
             self.assertEqual((await self.request(method, '/api/auth/' + path))[0], 404)
         user_path = '/api/users/' + user['id']
         self.assertEqual((await self.request('PATCH', user_path, {'active': False}, admin))[0], 200)
@@ -165,7 +151,12 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.request('GET', '/api/demo', cookie=finance))[0], 403)
         self.assertEqual((await self.request('PATCH', user_path, {'role': 'admin'}, admin))[0], 200)
         self.assertEqual((await self.request('GET', '/api/auth/me', cookie=finance))[0], 401)
-        pending = await self.login(email, temporary_password, 'enrollment_required')
+        pending = await self.login(email, temporary_password)
         self.assertEqual((await self.request('GET', '/api/users', cookie=pending))[0], 403)
+        status, _user, headers = await self.request('POST', '/api/auth/password', {
+            'currentPassword': temporary_password, 'newPassword': 'Bosque-V3rde-Dourado!',
+        }, pending)
+        self.assertEqual(status, 200)
+        self.assertEqual((await self.request('GET', '/api/users', cookie=self.session_cookie(headers)))[0], 200)
         self.assertEqual((await self.request('POST', '/api/auth/logout', cookie=admin))[0], 204)
         self.assertEqual((await self.request('GET', '/api/demo', cookie=admin))[0], 401)

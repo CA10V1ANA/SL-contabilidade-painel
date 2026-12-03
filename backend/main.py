@@ -12,8 +12,6 @@ from . import database
 from .auth import PublicUser, get_current_user, initialize_auth, recheck_user_for_access, require_same_origin, router as auth_router
 from .documents import router as documents_router
 from .http_security import ApiSecurityMiddleware
-from .mfa import configured_cipher
-from .mfa_routes import router as mfa_router
 from .models import FinanceWrite, OperationsWrite
 
 api_docs = getenv('SL_ENABLE_API_DOCS') == '1' and getenv('VERCEL') != '1' and getenv('SL_SECURE_COOKIES') != '1'
@@ -25,7 +23,6 @@ app = FastAPI(
 )
 app.add_middleware(ApiSecurityMiddleware)
 app.include_router(auth_router)
-app.include_router(mfa_router)
 app.include_router(documents_router)
 logger = logging.getLogger(__name__)
 Actor = Annotated[PublicUser, Depends(get_current_user)]
@@ -109,7 +106,6 @@ async def internal_error(_request: Request, error: Exception):
 @app.get('/api/health')
 def health():
     if getenv('VERCEL') == '1' or getenv('SL_SECURE_COOKIES') == '1':
-        configured_cipher()
         initialize_auth()
     database.health()
     return {'status': 'ok', 'database': 'postgresql'}

@@ -6,14 +6,12 @@ export const roleLabels = {
 };
 
 export type Role = keyof typeof roleLabels;
-type MfaStatus = 'not_required' | 'enrollment_required' | 'verification_required' | 'verified';
 export type SessionUser = {
   id: string;
   name: string;
   email: string;
   role: Role;
   mustChangePassword: boolean;
-  mfaStatus: MfaStatus;
 };
 export type ManagedUser = SessionUser & { active: boolean };
 
