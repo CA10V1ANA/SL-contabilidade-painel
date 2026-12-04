@@ -7,6 +7,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .movement_attachments import UPLOAD_REQUEST_LIMIT
 
 ATTACHMENT_UPLOAD = re.compile(r'/api/demo/movements/[A-Za-z0-9_-]{1,128}/attachment')
+MANAGED_FINANCE = re.compile(r'/api/managed-finance/[A-Za-z0-9_-]{1,128}')
 
 
 class ApiSecurityMiddleware:
@@ -27,6 +28,8 @@ class ApiSecurityMiddleware:
 
         if scope['method'] in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             limit = 8 * 1024 * 1024 if path in {'/api/demo/finance', '/api/demo/operations'} else 8 * 1024
+            if scope['method'] == 'PUT' and MANAGED_FINANCE.fullmatch(path):
+                limit = 8 * 1024 * 1024
             if scope['method'] == 'PUT' and ATTACHMENT_UPLOAD.fullmatch(path):
                 limit = UPLOAD_REQUEST_LIMIT
             headers = Headers(scope=scope)

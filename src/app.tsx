@@ -22,6 +22,7 @@ import { buildNotifications } from './notification-rules.js';
 import { notifyAction } from './action-feedback.js';
 import { createAttachmentAccess } from './attachments';
 import type { AttachmentAccess } from './attachments';
+import { ManagedFinance } from './ManagedFinance';
 import logo from '../assets/sl.svg';
 
 export type DemoState = {
@@ -29,7 +30,7 @@ export type DemoState = {
   operations: ReturnType<typeof createOperations>;
 };
 export type Filters = Record<string, string | boolean | undefined>;
-export type Page = 'visao-geral' | 'financeiro' | 'clientes' | 'servicos' | 'agenda' | 'relatorios' | 'administracao';
+export type Page = 'visao-geral' | 'financeiro' | 'financeiro-empresa' | 'clientes' | 'servicos' | 'agenda' | 'relatorios' | 'administracao';
 export type Navigate = (page: Page, filters?: Filters) => void;
 export type Envelope = { revision: number; state: Partial<DemoState> };
 type FinanceAudit = { id: string; date: string; createdAt?: string; action: string; author: string; description: string; reason?: string };
@@ -46,6 +47,7 @@ function workspace(envelope: Envelope | null): DemoState {
 const pages = {
   'visao-geral': { label: 'Visão geral', icon: 'layout-grid' },
   financeiro: { label: 'Financeiro', icon: 'wallet' },
+  'financeiro-empresa': { label: 'Financeiro da empresa', icon: 'wallet' },
   clientes: { label: 'Clientes e empresas', icon: 'users-round' },
   servicos: { label: 'Atendimentos', icon: 'briefcase-business' },
   agenda: { label: 'Agenda', icon: 'calendar-days' },
@@ -69,7 +71,7 @@ function routeUrl(page: Page, filters: Filters = {}) {
 
 type DialogSession = { issuerCpf: string; signal?: AbortSignal };
 
-type ModuleContext = {
+export type ModuleContext = {
   state: DemoState;
   filters: Filters;
   reference: string;
@@ -400,7 +402,7 @@ function Dashboard(session: DashboardSession) {
   }
 
   const permitted = (target: Page) => target === 'administracao' ? profile === 'admin'
-    : !['financeiro', 'relatorios'].includes(target) || canAccessFinance;
+    : !['financeiro', 'financeiro-empresa', 'relatorios'].includes(target) || canAccessFinance;
   const navItem = (item: Page) => permitted(item) && <a key={item} className="nav-item" href={routeUrl(item)}
     aria-current={page === item ? 'page' : undefined} onClick={(event) => menuLink(event, item)}>
     <Icon name={pages[item].icon} size={19} /><span>{pages[item].label}</span>
@@ -424,6 +426,13 @@ function Dashboard(session: DashboardSession) {
       query={overviewQuery} setQuery={setOverviewQuery} />;
   } else if (page === 'relatorios') {
     content = <Reports state={state} navigate={navigate} query={reportQuery} setQuery={setReportQuery} />;
+  } else if (page === 'financeiro-empresa') {
+    const company = state.operations.clients.find(item => item.id === filters.companyId);
+    content = company ? <ManagedFinance key={company.id} company={company} context={context}
+      demo={preview?.managedFinance} onExpired={onExpired} /> : <section className="panel system-message">
+      <h1>Empresa indisponível</h1><p>Abra o financeiro pela ficha de uma empresa cadastrada.</p>
+      <button type="button" className="button button-secondary" onClick={() => navigate('clientes')}>Ver empresas</button>
+    </section>;
   } else if (page === 'administracao') {
     content = <Administration state={state} isPreview={Boolean(preview)}>
       {'preview' in session ? <PreviewDataPanel state={state} navigate={navigate} onUpdate={updateState} />

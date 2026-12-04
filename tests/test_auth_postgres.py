@@ -214,6 +214,61 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual((after_cancel['rows'][0]['status'], after_cancel['rows'][0]['titleId']), ('issued', title['id']))
         self.assertEqual((await self.request('POST', f'{path}/generate', {**batch, 'revision': cancelled['revision']}, admin))[0], 422)
 
+    async def test_managed_finance_isolated_by_company_and_role(self):
+        first = auth.Identity(name='Equipe de teste', email='admin@example.com', password='M3d1r-R0cha-Azul!')
+        administrator, _token = auth.create_first_admin(first)
+        seeded = database.seed_empty_snapshot(generate_snapshot())
+        admin = await self.login(first.email, first.password)
+        alpha = '/api/managed-finance/aurora'
+        beta = '/api/managed-finance/nexo'
+        self.assertEqual((await self.request('GET', alpha))[0], 401)
+        self.assertEqual((await self.request('GET', '/api/managed-finance/empresa-ausente', cookie=admin))[0], 404)
+        status, empty, _ = await self.request('GET', alpha, cookie=admin)
+        self.assertEqual(status, 200)
+        self.assertEqual(empty['revision'], 0)
+        self.assertFalse(any(empty['finance'].values()))
+        date = seeded['state']['finance']['titles'][0]['issuedDate']
+        title = {
+            'id': 'sl-1048', 'direction': 'receber', 'description': 'Venda da Aurora', 'party': 'Cliente da Aurora',
+            'category': 'Vendas', 'dueDate': date, 'issuedDate': date, 'amount': 200_000, 'accountId': 'banco',
+        }
+        data = {
+            **empty['finance'],
+            'accounts': [{'id': 'banco', 'name': 'Banco da Aurora', 'openingDate': date, 'openingBalance': 10_000}],
+            'titles': [title],
+            'audit': [{'id': 'criado', 'titleId': title['id'], 'action': 'title-created', 'date': date,
+                       'author': 'Nome enviado pelo navegador', 'createdAt': date + 'T12:00:00Z'}],
+        }
+        body = {'revision': 0, 'data': data}
+        self.assertEqual((await self.request('PUT', alpha, body, admin, origin=''))[0], 403)
+        writes = await gather(*(self.request('PUT', alpha, body, admin) for _ in range(2)))
+        self.assertEqual(sorted(result[0] for result in writes), [200, 409])
+        _, stored, _ = await self.request('GET', alpha, cookie=admin)
+        self.assertEqual(stored['finance']['titles'][0]['authorUserId'], str(administrator.id))
+        self.assertEqual(stored['finance']['titles'][0]['description'], title['description'])
+        self.assertEqual((await self.request('GET', beta, cookie=admin))[1], empty)
+        original = (await self.request('GET', '/api/demo', cookie=admin))[1]
+        self.assertEqual(original, seeded)
+        linked_data = {**data, 'titles': [{**title, 'clientId': 'aurora'}]}
+        self.assertEqual((await self.request('PUT', beta, {'revision': 0, 'data': linked_data}, admin))[0], 422)
+        own_data = {**data, 'titles': [{**title, 'description': 'Venda da Nexo'}]}
+        self.assertEqual((await self.request('PUT', beta, {'revision': 0, 'data': own_data}, admin))[0], 200)
+        self.assertEqual((await self.request('GET', alpha, cookie=admin))[1], stored)
+
+        for role, read_status in [('reader', 200), ('operations', 403)]:
+            email, password = f'{role}@example.com', 'V3rde-R0cha-Azul!'
+            self.assertEqual((await self.request('POST', '/api/users', {
+                'name': 'Conta de teste', 'email': email, 'password': password, 'role': role,
+            }, admin))[0], 201)
+            provisional = await self.login(email, password)
+            status, _, headers = await self.request('POST', '/api/auth/password', {
+                'currentPassword': password, 'newPassword': 'Azul-1ndaia-V3rde!',
+            }, provisional)
+            self.assertEqual(status, 200)
+            cookie = self.session_cookie(headers)
+            self.assertEqual((await self.request('GET', alpha, cookie=cookie))[0], read_status)
+            self.assertEqual((await self.request('PUT', alpha, body, cookie))[0], 403)
+
     async def test_collection_history_is_stamped_immutable_and_compatible_with_older_clients(self):
         first = auth.Identity(name='Equipe de cobrança', email='admin@example.com', password='M3d1r-R0cha-Azul!')
         administrator, _token = auth.create_first_admin(first)

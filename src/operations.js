@@ -314,6 +314,9 @@ function renderClient(area, ctx, client) {
       (client.status === 'provisional' ? 'Cadastro provisório' : client.status === 'archived' ? 'Cadastro arquivado' : 'Cadastro ativo') +
     '</p></div></header>' +
     (showFinance ? clientFinancePanel(ctx, client) : '') + '</section>' +
+    (showFinance ? '<section class="panel ops-panel">' +
+      sectionHeading('Financeiro próprio da empresa', 'Contas, receitas e despesas da empresa atendida.',
+        action('Abrir financeiro da empresa', 'managed-finance', client.id)) + '</section>' : '') +
     '<details class="panel ops-panel ops-client-registration"' + (showFinance ? '' : ' open') + '>' +
       '<summary>Dados cadastrais</summary>' + identity + billing +
       (showFinance && client.billingNote ? '<p class="ops-finance-payer">' + esc(client.billingNote) + '</p>' : '') +
@@ -921,6 +924,9 @@ async function handleAction(area, ctx, button) {
     case 'back-clients': ctx.navigate('clientes'); break;
     case 'client-detail': ctx.navigate('clientes', { clientId: id }); break;
     case 'client-finance': ctx.navigate('financeiro', { clientId: id }); break;
+    case 'managed-finance':
+      if (ctx.canAccessFinance) ctx.navigate('financeiro-empresa', { companyId: id });
+      break;
     case 'client-open': ctx.navigate('financeiro', { clientId: id, view: 'receivable', status: 'em-aberto' }); break;
     case 'client-overdue': ctx.navigate('financeiro', { clientId: id, metric: 'overdueReceivable' }); break;
     case 'client-title': ctx.navigate('financeiro', { titleId: id, view: 'receivable' }); break;

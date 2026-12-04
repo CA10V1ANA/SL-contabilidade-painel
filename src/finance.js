@@ -349,7 +349,7 @@ export function createAccount(finance, { name, openingDate, openingBalance }) {
   return account;
 }
 
-export function createTitle(finance, input, replacesId) {
+export function createTitle(finance, input, replacesId, availableCategories = categories) {
   const description = String(input.description ?? '').trim();
   const party = String(input.party ?? '').trim();
   const { direction, amount, category, dueDate, accountId, requestId } = input;
@@ -357,7 +357,7 @@ export function createTitle(finance, input, replacesId) {
   const expectedDate = input.expectedDate || null;
   if (repeatRequest(finance, requestId)) throw new Error('Este lançamento já foi registrado.');
   if (!description || !party) throw new Error('Informe a descrição e o cliente ou fornecedor.');
-  if (!Object.hasOwn(categories, direction) || !categories[direction].includes(category)) throw new Error('Selecione uma categoria válida.');
+  if (!Object.hasOwn(availableCategories, direction) || !availableCategories[direction].includes(category)) throw new Error('Selecione uma categoria válida.');
   if (!amountIsValid(amount)) throw new Error('Informe um valor maior que zero.');
   if (!isDate(dueDate) || !isDate(issuedDate) || issuedDate > localDate() || (expectedDate && !isDate(expectedDate))) throw new Error('Confira as datas do lançamento.');
   if (input.competence && !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.competence)) throw new Error('Informe uma competência válida.');
@@ -391,13 +391,13 @@ export function titleForCorrection(finance, id, date = localDate()) {
   return title;
 }
 
-export function correctTitle(finance, id, { reason, author, requestId }, replacement) {
+export function correctTitle(finance, id, { reason, author, requestId }, replacement, availableCategories = categories) {
   const date = localDate();
   titleForCorrection(finance, id, date);
   if (repeatRequest(finance, requestId)) throw new Error('Esta correção já foi registrada.');
   reason = String(reason ?? '').trim();
   if (!reason || reason.length > 250) throw new Error('Informe o motivo da correção em até 250 caracteres.');
-  const newTitle = replacement ? createTitle(finance, { ...replacement, author, issuedDate: date, requestId: null }, id) : null;
+  const newTitle = replacement ? createTitle(finance, { ...replacement, author, issuedDate: date, requestId: null }, id, availableCategories) : null;
   audit(finance, 'title-cancelled', id, { date, author, requestId }, reason, newTitle?.id);
   return newTitle;
 }

@@ -3,6 +3,7 @@ import { createOperations } from './operations.js';
 import { createRecurrencePreview } from './recurrence-preview';
 import { createDemoAttachments } from './attachments';
 import type { DemoState, Envelope } from './app';
+import type { ManagedDemo } from './ManagedFinance';
 
 function exampleData(): DemoState {
   const today = localDate();
@@ -11,6 +12,7 @@ function exampleData(): DemoState {
 
 export function createPreviewStore() {
   let current = { revision: 0, state: exampleData() };
+  const managedFinance: ManagedDemo = new Map();
   const attachments = createDemoAttachments(() => current.state.finance);
   function replace(state: DemoState) {
     current = { revision: current.revision + 1, state };
@@ -20,11 +22,14 @@ export function createPreviewStore() {
   return {
     ...recurrences,
     attachments: attachments.access,
+    managedFinance,
     read: (): Envelope => current,
     update(edit: (state: DemoState) => DemoState): Envelope {
       const next = edit(current.state);
       pruneRecurrences(next);
       attachments.prune(next.finance);
+      const clients = new Set(next.operations.clients.map(client => client.id));
+      for (const companyId of managedFinance.keys()) if (!clients.has(companyId)) managedFinance.delete(companyId);
       return replace(next);
     },
   };

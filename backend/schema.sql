@@ -143,3 +143,11 @@ ALTER TABLE sl_demo_recurrence ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_recurrence_emission ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_collection_event ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sl_demo_movement_attachment ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS sl_managed_finance (
+    company_id text PRIMARY KEY REFERENCES sl_demo_client(id),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991),
+    data jsonb NOT NULL CHECK (jsonb_typeof(data) = 'object'),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE sl_managed_finance ENABLE ROW LEVEL SECURITY;

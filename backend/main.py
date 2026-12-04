@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import database, movement_attachments, recurrences
+from . import database, managed_finance, movement_attachments, recurrences
 from .auth import PublicUser, get_current_user, initialize_auth, recheck_user_for_access, require_same_origin, router as auth_router
 from .documents import router as documents_router
 from .http_security import ApiSecurityMiddleware
@@ -142,6 +142,26 @@ def _write_actor(request: Request, user: PublicUser):
 @app.put('/api/demo/finance', response_model=SnapshotResult, dependencies=[Depends(require_same_origin)])
 def save_finance(payload: FinanceWrite, request: Request, response: Response, user: Annotated[PublicUser, Depends(can_write_finance)]):
     return _save_demo_section('finance', payload, request, response, user)
+
+
+@app.get('/api/managed-finance/{company_id}')
+def read_managed_finance(company_id: RecordId, request: Request, user: Annotated[PublicUser, Depends(can_read_finance)]):
+    result = managed_finance.read(
+        company_id, authorize=lambda connection: recheck_user_for_access(connection, request, user),
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail='A empresa não foi encontrada.')
+    return result
+
+
+@app.put('/api/managed-finance/{company_id}', dependencies=[Depends(require_same_origin)])
+def write_managed_finance(company_id: RecordId, payload: FinanceWrite, request: Request,
+                          user: Annotated[PublicUser, Depends(can_write_finance)]):
+    data = payload.data.model_dump(mode='json', exclude_unset=True)
+    result = managed_finance.write(company_id, payload.revision, data, authorize=_write_actor(request, user))
+    if result is None:
+        raise HTTPException(status_code=404, detail='A empresa não foi encontrada.')
+    return result
 
 
 @app.put('/api/demo/operations', response_model=SnapshotResult, dependencies=[Depends(require_same_origin)])
