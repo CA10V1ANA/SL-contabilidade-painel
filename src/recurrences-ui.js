@@ -1,6 +1,6 @@
 import { money, shortDate } from './finance.js';
 import { notifyAction } from './action-feedback.js';
-import { escapeHtml as e } from './shared.js';
+import { companyOptionLabel, escapeHtml as e } from './shared.js';
 import { recurrenceMonths } from './recurrence-preview';
 
 const category = 'Honorários contábeis';
@@ -147,7 +147,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
       <h3>${rule ? 'Editar mensalidade' : 'Nova mensalidade'}</h3>
       <div class="fin-form-grid">
         <label>Empresa pagadora
-          <select name="payerId" required ${rule ? 'disabled' : ''}>${option('', 'Selecione a empresa', selected)}${eligible.map(payer => option(payer.id, payer.name, selected)).join('')}</select>
+          <select name="payerId" required ${rule ? 'disabled' : ''}>${option('', 'Selecione a empresa', selected)}${eligible.map(payer => option(payer.id, companyOptionLabel(payer), selected)).join('')}</select>
           <small>Para grupos, informe o valor total na empresa que paga.</small>
         </label>
         <label>Descrição<input name="description" maxlength="120" required value="${e(rule?.description ?? category)}"></label>

@@ -8,7 +8,7 @@ import { collectionSection, mountAttachments, mountCollection } from './finance-
 import { openSettlementReceipt } from './business-documents.js';
 import { mountRecurrences } from './recurrences-ui.js';
 import { icon } from './icons.js';
-import { escapeHtml as e } from './shared.js';
+import { companyOptionLabel, escapeHtml as e } from './shared.js';
 
 const tabs = [
   ['receivable', 'Cobranças de clientes'],
@@ -565,7 +565,7 @@ export function mountFinance(root, ctx) {
         <label>Tipo<select name="direction">${option('receber', 'Conta a receber', initialDirection)}${option('pagar', 'Conta a pagar', initialDirection)}</select></label>
         <label><span data-category-label>Serviço</span><select name="category" required></select></label>
         <label class="fin-wide">Descrição<input name="description" maxlength="120" placeholder="Ex.: Honorários contábeis do mês" value="${e(original?.description ?? '')}" required autofocus></label>
-        ${!managed ? `<label class="fin-wide" data-client-field>Cliente cadastrado<select name="clientId">${option('', 'Selecionar cliente (opcional)')}${clients.filter(client => client.status !== 'archived' || client.id === initialClient).map(client => option(client.id, client.name, initialClient)).join('')}</select></label>` : ''}
+        ${!managed ? `<label class="fin-wide" data-client-field>Cliente cadastrado<select name="clientId">${option('', 'Selecionar cliente (opcional)')}${clients.filter(client => client.status !== 'archived' || client.id === initialClient).map(client => option(client.id, companyOptionLabel(client), initialClient)).join('')}</select></label>` : ''}
         <label class="fin-wide"><span data-party-label>Cliente ou empresa</span><input name="party" maxlength="100" value="${e(original?.party ?? '')}" required></label>
         <p class="fin-wide fin-billing-note" data-billing-note hidden></p>
         <label class="fin-wide" data-process-field hidden>Atendimento vinculado<select name="serviceId"></select></label>

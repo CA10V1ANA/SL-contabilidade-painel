@@ -4,6 +4,10 @@ export function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => entities[character]);
 }
 
+export function companyOptionLabel(company) {
+  return company.cnpj ? company.name + ' · ' + company.cnpj : company.name;
+}
+
 export function dateLabel(date, options) {
   if (!date) return '—';
   return new Intl.DateTimeFormat('pt-BR', options).format(new Date(`${date}T12:00:00`));

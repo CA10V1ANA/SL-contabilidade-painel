@@ -4,7 +4,7 @@ from unittest import TestCase
 from pydantic import ValidationError
 
 from backend.database import ImmutableHistory, InvalidSnapshot, _stamp_finance, _stamp_operations
-from backend.models import Operations, Snapshot
+from backend.models import Operations, OperationsWrite, Snapshot
 from backend.seed_demo import generate_snapshot
 
 
@@ -28,6 +28,16 @@ class BusinessSecurityTest(TestCase):
         errors = {error['loc']: error['type'] for error in raised.exception.errors()}
         self.assertEqual(errors[('clients', 0, 'name')], 'missing')
         self.assertEqual(errors[('clients', 0, 'unexpected')], 'extra_forbidden')
+
+    def test_company_registration_fields_round_trip_with_older_records(self):
+        snapshot = deepcopy(self.fixture)
+        fields = {'tradeName': 'Empresa Exemplo', 'municipality': 'Município Exemplo', 'taxRegime': 'NORMAL'}
+        snapshot['operations']['clients'][0].update(fields)
+        snapshot['operations']['clients'][1]['taxRegime'] = ''
+        write = OperationsWrite.model_validate({'revision': 1, 'data': snapshot['operations']})
+
+        saved = {**snapshot, 'operations': write.data.model_dump(mode='json', exclude_unset=True)}
+        self.assertEqual(Snapshot.model_validate(saved).model_dump(exclude_unset=True), snapshot)
 
     def test_billing_company_must_exist_and_links_cannot_cycle(self):
         previous = self.fixture['operations']

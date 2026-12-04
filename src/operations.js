@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { escapeHtml as esc, showSessionDialog } from './shared.js';
+import { companyOptionLabel, escapeHtml as esc, showSessionDialog } from './shared.js';
 import { companyFinanceSummary, hasActiveTitle, localDate, money, monthRange, resolveBillingPayer, shortDate } from './finance.js';
 import { activeProcesses, agendaRows } from './agenda.js';
 import { notifyAction } from './action-feedback.js';
@@ -236,8 +236,9 @@ function missingServices(services) {
 
 function companyLabel(client) {
   const initials = client.name.split(/\s+/).slice(0, 2).map(word => word[0]).join('');
+  const identifier = [client.segment, client.cnpj].filter(Boolean).join(' · ');
   return '<div class="ops-company"><span class="ops-initials" aria-hidden="true">' + esc(initials) + '</span><span><strong>' +
-    esc(client.name) + '</strong><small>' + esc(client.segment || 'Empresa') + '</small></span></div>';
+    esc(client.name) + '</strong><small>' + esc(identifier || 'Empresa') + '</small></span></div>';
 }
 
 function details(items) {
@@ -297,10 +298,12 @@ function renderClient(area, ctx, client) {
   const pending = related.flatMap(process => process.checklist).filter(item => !completedItems.includes(item.status));
   const activity = [...client.history, ...related.flatMap(process => process.history)];
   const identity = details([
-    ['Razão social', client.legalName], ['CNPJ', client.cnpj], ['Segmento', client.segment],
+    ['Razão social', client.legalName], ['Nome fantasia', client.tradeName],
+    ['CNPJ', client.cnpj], ['Regime tributário', client.taxRegime],
+    ['Segmento', client.segment], ['Município', client.municipality],
+    ...(client.address ? [['Endereço', client.address]] : []),
     ['Contato do atendimento', client.contactName], ['E-mail', client.email],
     ['Telefone', client.phone], ['Responsável pelo pagamento', client.payerName || client.contactName],
-    ...(client.address ? [['Endereço', client.address]] : []),
   ]);
   const billing = !showFinance && (client.billingCompanyId || client.billingNote) ?
     '<section class="ops-billing"><div><h3>Recebimento mensal</h3>' +
@@ -340,14 +343,15 @@ function renderClients(area, ctx) {
 
   area.innerHTML = '<section class="panel ops-panel">' +
     sectionHeading('Cadastro de clientes', 'Consulte empresas, contatos e atendimentos.', action('Novo cliente', 'new-client', '', true)) +
-    '<div class="ops-toolbar">' + searchBox('Buscar cliente', 'Buscar por empresa, contato ou CNPJ') +
+    '<div class="ops-toolbar">' + searchBox('Buscar cliente', 'Empresa, CNPJ, contato, município ou regime') +
     '<select aria-label="Situação do cadastro" data-status><option value="">Todas as situações</option><option value="active">Ativo</option><option value="provisional">Provisório</option></select></div>' +
     '<div data-list></div></section>';
   const search = area.querySelector('[data-search]');
   const status = area.querySelector('[data-status]');
   const update = () => {
     const list = clients.filter(entry => (!status.value || entry.status === status.value) &&
-      matchText([entry.name, entry.legalName, entry.contactName, entry.cnpj, normalizedDocument(entry.cnpj)].join(' '), search.value));
+      matchText([entry.name, entry.legalName, entry.tradeName, entry.contactName, entry.cnpj,
+        normalizedDocument(entry.cnpj), entry.municipality, entry.taxRegime].join(' '), search.value));
     area.querySelector('[data-list]').innerHTML = table('Lista de clientes', ['Empresa', 'Contato', 'Situação', 'Atendimentos', 'Ação'], list.map(entry =>
       '<tr><td>' + companyLabel(entry) + '</td><td>' + esc(entry.contactName || '—') + '</td><td>' +
       (entry.status === 'provisional' ? badge('Provisório', 'amber') : badge('Ativo', 'green')) + '</td><td>' +
@@ -649,22 +653,26 @@ function validateBillingCompany(clients, clientId, billingCompanyId) {
 
 function editClient(ctx, client) {
   const payers = ctx.state.operations.clients.filter(entry => entry.id !== client?.id && entry.status !== 'archived');
-  const payerOptions = [['', 'Sem empresa pagadora vinculada'], ...payers.map(entry => [entry.id, entry.name])];
+  const payerOptions = [['', 'Sem empresa pagadora vinculada'],
+    ...payers.map(entry => [entry.id, companyOptionLabel(entry)])];
   if (client?.billingCompanyId && !payers.some(entry => entry.id === client.billingCompanyId)) {
     payerOptions.push([client.billingCompanyId, 'Empresa vinculada indisponível']);
   }
   openForm(ctx, client ? 'Editar cadastro' : 'Novo cliente',
     'Informe os dados usados para acompanhar a empresa e o atendimento.',
-    stringField('name', 'Nome da empresa', client?.name, { required: true, wide: true }) +
-    stringField('legalName', 'Razão social', client?.legalName) +
+    stringField('name', 'Nome exibido no painel', client?.name, { required: true }) +
+    stringField('tradeName', 'Nome fantasia', client?.tradeName) +
+    stringField('legalName', 'Razão social', client?.legalName, { wide: true }) +
     stringField('cnpj', 'CNPJ, se houver', client?.cnpj, { maxlength: 24 }) +
+    stringField('taxRegime', 'Regime tributário', client?.taxRegime) +
+    stringField('municipality', 'Município', client?.municipality) +
     stringField('segment', 'Segmento', client?.segment) +
+    stringField('address', 'Endereço', client?.address, { maxlength: 250, wide: true }) +
     selectField('status', 'Situação', [['active', 'Ativo'], ['provisional', 'Provisório']], client?.status || 'provisional') +
     stringField('contactName', 'Nome do contato', client?.contactName) +
     stringField('payerName', 'Responsável pelo pagamento, se diferente', client?.payerName) +
     stringField('email', 'E-mail', client?.email, { type: 'email' }) +
     stringField('phone', 'Telefone', client?.phone, { type: 'tel', maxlength: 30 }) +
-    stringField('address', 'Endereço', client?.address, { maxlength: 250, wide: true }) +
     selectField('billingCompanyId', 'Empresa que centraliza o pagamento mensal', payerOptions, client?.billingCompanyId, { wide: true }) +
     textAreaField('billingNote', 'Observação sobre o recebimento mensal', client?.billingNote, { rows: 2 }) +
     '<fieldset class="ops-agreement-fields ops-wide"><legend>Dados para o contrato</legend>' +
@@ -675,13 +683,17 @@ function editClient(ctx, client) {
       if (!validOptionalCpf(issuerCpf)) return 'Confira o CPF do representante da SL.';
       const cnpj = normalizedDocument(values.cnpj);
       if (values.cnpj && (cnpj.length !== 14 || !/^\d{2}$/.test(cnpj.slice(-2)))) return 'Confira o formato do CNPJ.';
+      const name = normalize(values.name);
       const legal = normalize(values.legalName);
       const id = client?.id || registerId();
       let company;
       await editOperations(ctx, current => {
-        const duplicate = current.clients.find(entry => entry.id !== id &&
-          (normalize(entry.name) === normalize(values.name) || (legal && normalize(entry.legalName) === legal) ||
-            (cnpj && normalizedDocument(entry.cnpj) === cnpj)));
+        const duplicate = current.clients.find(entry => {
+          if (entry.id === id) return false;
+          const existingCnpj = normalizedDocument(entry.cnpj);
+          if (cnpj && existingCnpj) return cnpj === existingCnpj;
+          return normalize(entry.name) === name || (legal && normalize(entry.legalName) === legal);
+        });
         if (duplicate) throw new Error('Já existe um cadastro para ' + duplicate.name + '.');
         const previous = current.clients.find(entry => entry.id === id);
         if (client) requireCurrent(previous, client);
@@ -718,7 +730,7 @@ function editProcess(ctx, process, clientId) {
   }
 
   const stageOptions = Object.entries(stages);
-  const clientOptions = clients.map(entry => [entry.id, entry.name]);
+  const clientOptions = clients.map(entry => [entry.id, companyOptionLabel(entry)]);
   const typeOptions = services.map(entry => [entry.id, entry.name]);
   openForm(ctx, process ? 'Editar atendimento' : 'Novo atendimento',
     'Defina a etapa, a próxima ação e quem responde pelo acompanhamento.',
@@ -860,7 +872,7 @@ function loadInitialCatalog(ctx) {
 }
 
 function addTask(ctx) {
-  const clients = ctx.state.operations.clients.map(entry => [entry.id, entry.name]);
+  const clients = ctx.state.operations.clients.map(entry => [entry.id, companyOptionLabel(entry)]);
   openForm(ctx, 'Nova tarefa', 'Adicione uma ação operacional à agenda.',
     stringField('title', 'Tarefa', '', { required: true, wide: true }) +
     selectField('clientId', 'Empresa, se houver', [['', 'Escritório'], ...clients], '', { wide: true }) +

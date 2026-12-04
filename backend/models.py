@@ -148,13 +148,16 @@ class Client(OperationRecord):
     name: Label
     status: Literal['active', 'provisional', 'archived']
     legalName: ShortText = ''
+    tradeName: ShortText = ''
     cnpj: ShortText = ''
     segment: ShortText = ''
+    taxRegime: ShortText = ''
     contactName: ShortText = ''
     payerName: ShortText = ''
     email: ShortText = ''
     phone: ShortText = ''
     address: ShortText = ''
+    municipality: ShortText = ''
     billingCompanyId: RecordId | Literal[''] | None = None
     billingNote: Note = ''
     legalRepresentativeName: ShortText = ''
