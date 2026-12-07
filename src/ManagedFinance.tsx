@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DemoState, ModuleContext } from './app';
 import { api, ApiError, WorkspaceConflict } from './api';
-import { financeOverview, money } from './finance.js';
+import { deleteTitle as removeFinanceTitle, financeOverview, money } from './finance.js';
 import { mountFinance } from './finance-ui.js';
 
 export type ManagedLedger = { revision: number; finance: DemoState['finance'] };
@@ -50,15 +50,12 @@ export function ManagedFinance({ company, context, demo, onExpired }: Props) {
       operations: { clients: [], services: [], processes: [], tasks: [] },
       finance: (current.current ?? ledger).finance,
     });
-    async function updateState(edit: (state: DemoState) => DemoState) {
+    async function commitManaged(run: (revision: number) => Promise<ManagedLedger>) {
       if (!canWrite) throw new Error('Este financeiro está disponível para consulta.');
       if (!current.current || busy.current) throw new Error('Aguarde a gravação em andamento.');
       busy.current = true;
       try {
-        const data = edit(getState()).finance;
-        const revision = current.current.revision;
-        const result = demo ? { revision: revision + 1, finance: data } :
-          await api<ManagedLedger>(path, { method: 'PUT', body: { revision, data } });
+        const result = await run(current.current.revision);
         demo?.set(company.id, result);
         current.current = result;
         setLedger(result);
@@ -80,12 +77,30 @@ export function ManagedFinance({ company, context, demo, onExpired }: Props) {
         busy.current = false;
       }
     }
+    async function updateState(edit: (state: DemoState) => DemoState) {
+      await commitManaged(async (revision) => {
+        const data = edit(getState()).finance;
+        return demo ? { revision: revision + 1, finance: data } :
+          await api<ManagedLedger>(path, { method: 'PUT', body: { revision, data } });
+      });
+    }
+    async function deleteTitle(titleId: string) {
+      await commitManaged(async (revision) => {
+        if (demo) {
+          const next = structuredClone(getState().finance);
+          removeFinanceTitle(next, titleId);
+          return { revision: revision + 1, finance: next };
+        }
+        return await api<ManagedLedger>(`${path}/titles/${encodeURIComponent(titleId)}?revision=${revision}`, { method: 'DELETE' });
+      });
+    }
     mountFinance(root, {
       ...context,
       state: getState(),
       canEdit: canWrite,
       getState,
       updateState,
+      deleteTitle,
       managedCompany: true,
       dialogs: dialogs.current,
     });

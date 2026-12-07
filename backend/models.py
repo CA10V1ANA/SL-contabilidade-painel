@@ -154,6 +154,7 @@ class Client(OperationRecord):
     taxRegime: ShortText = ''
     contactName: ShortText = ''
     payerName: ShortText = ''
+    collectionOwner: ShortText = ''
     email: ShortText = ''
     phone: ShortText = ''
     address: ShortText = ''

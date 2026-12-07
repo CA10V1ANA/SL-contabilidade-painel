@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from pydantic import ValidationError
 
-from backend.database import ImmutableHistory, InvalidSnapshot, _stamp_finance, _stamp_operations
+from backend.database import ImmutableHistory, InvalidSnapshot, _remove_title_from_finance, _stamp_finance, _stamp_operations
 from backend.models import Operations, OperationsWrite, Snapshot
 from backend.seed_demo import generate_snapshot
 
@@ -31,9 +31,13 @@ class BusinessSecurityTest(TestCase):
 
     def test_company_registration_fields_round_trip_with_older_records(self):
         snapshot = deepcopy(self.fixture)
-        fields = {'tradeName': 'Empresa Exemplo', 'municipality': 'Município Exemplo', 'taxRegime': 'NORMAL'}
+        fields = {
+            'tradeName': 'Empresa Exemplo', 'municipality': 'Município Exemplo',
+            'taxRegime': 'NORMAL', 'collectionOwner': 'Sandro Lima',
+        }
         snapshot['operations']['clients'][0].update(fields)
         snapshot['operations']['clients'][1]['taxRegime'] = ''
+        snapshot['operations']['clients'][1].pop('collectionOwner', None)
         write = OperationsWrite.model_validate({'revision': 1, 'data': snapshot['operations']})
 
         saved = {**snapshot, 'operations': write.data.model_dump(mode='json', exclude_unset=True)}
@@ -82,3 +86,27 @@ class BusinessSecurityTest(TestCase):
         requested['audit'][0]['author'] = 'Outra pessoa'
         with self.assertRaises(ImmutableHistory):
             _stamp_finance(previous, requested, *self.actor)
+
+    def test_remove_title_requires_no_active_settlements_and_produces_valid_snapshot(self):
+        snapshot = deepcopy(self.fixture)
+        finance = snapshot['finance']
+        settled_id = 'sl-1048'
+        with self.assertRaisesRegex(InvalidSnapshot, 'baixas ativas'):
+            _remove_title_from_finance(finance, settled_id)
+
+        unsettled = next(
+            title['id'] for title in finance['titles']
+            if not any(movement['titleId'] == title['id'] for movement in finance['settlements'])
+        )
+        finance['collectionEvents'].append({
+            'id': 'col-delete-test', 'titleId': unsettled, 'status': 'contacted', 'note': 'Contato teste',
+            'author': 'Equipe SL', 'createdAt': '2026-12-02T13:00:00.000Z',
+        })
+        cleaned = _remove_title_from_finance(finance, unsettled)
+        self.assertIsNotNone(cleaned)
+        self.assertFalse(any(title['id'] == unsettled for title in cleaned['titles']))
+        self.assertFalse(any(event['titleId'] == unsettled for event in cleaned['audit']))
+        self.assertFalse(any(event['titleId'] == unsettled for event in cleaned['collectionEvents']))
+        Snapshot.model_validate({**snapshot, 'finance': cleaned})
+
+        self.assertIsNone(_remove_title_from_finance(finance, 'titulo-inexistente'))

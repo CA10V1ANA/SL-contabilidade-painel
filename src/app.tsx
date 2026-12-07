@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { listAudit, localDate } from './finance.js';
+import { deleteTitle as removeFinanceTitle, listAudit, localDate } from './finance.js';
 import type { createFinanceDemo } from './finance.js';
 import { mountFinance } from './finance-ui.js';
 import { openCompanyStatement, openServiceAgreement } from './business-documents.js';
@@ -76,6 +76,7 @@ export type ModuleContext = {
   filters: Filters;
   reference: string;
   actor: string;
+  teamMembers: string[];
   isPreview: boolean;
   canEdit: boolean;
   canEditFinance: boolean;
@@ -85,6 +86,7 @@ export type ModuleContext = {
   openCompanyStatement: typeof openCompanyStatement;
   getState: () => DemoState;
   updateState: (edit: (state: DemoState) => DemoState) => Promise<void>;
+  deleteTitle: (titleId: string) => Promise<void>;
   attachments: AttachmentAccess;
   recurrences: {
     read: () => Promise<RecurrenceRules>;
@@ -177,6 +179,7 @@ function Dashboard(session: DashboardSession) {
   const [notificationDate, setNotificationDate] = useState(localDate);
   const [overviewQuery, setOverviewQuery] = useState(initialQuery);
   const [reportQuery, setReportQuery] = useState(initialQuery);
+  const [teamMembers, setTeamMembers] = useState<string[]>(() => preview ? ['Ana Beatriz', 'Lucas Martins'] : [user.name]);
   const [dialogSession] = useState<DialogSession>(() => ({ issuerCpf: '' }));
   const connection = useRef<Envelope | null>(null);
   const saving = useRef(false);
@@ -216,6 +219,16 @@ function Dashboard(session: DashboardSession) {
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
+    if (preview) return;
+    let active = true;
+    void api<string[]>('/api/team/names').then((names) => {
+      if (active) setTeamMembers(names.length ? names : [user.name]);
+    }).catch((failure) => {
+      if (active && failure instanceof ApiError && failure.status === 401) onExpired?.();
+    });
+    return () => { active = false; };
+  }, [onExpired, page, preview, user.name]);
+  useEffect(() => {
     const syncRoute = () => { setRoute(readRoute()); setMobileMenu(false); setNotificationsOpen(false); };
     window.addEventListener('popstate', syncRoute);
     return () => window.removeEventListener('popstate', syncRoute);
@@ -250,17 +263,12 @@ function Dashboard(session: DashboardSession) {
     requestAnimationFrame(() => main.current?.focus({ preventScroll: true }));
   }, []);
 
-  const updateState = useCallback(async (edit: (state: DemoState) => DemoState) => {
+  const commitWorkspace = useCallback(async (run: (current: Envelope) => Promise<Envelope>) => {
     if (!connection.current) throw new Error('O servidor do painel ainda não está disponível.');
     if (saving.current) throw new Error('Aguarde o lançamento em andamento.');
     saving.current = true;
     try {
-      const { revision } = connection.current;
-      const section = page === 'financeiro' ? 'finance' : 'operations';
-      const result = preview ? preview.update(edit) : await api<Envelope>(`/api/demo/${section}`, {
-        method: 'PUT',
-        body: { revision, data: edit(workspace(connection.current))[section] },
-      });
+      const result = await run(connection.current);
       connection.current = result;
       setEnvelope(result);
     } catch (failure) {
@@ -283,7 +291,32 @@ function Dashboard(session: DashboardSession) {
     } finally {
       saving.current = false;
     }
-  }, [page, onExpired, preview]);
+  }, [onExpired]);
+
+  const updateState = useCallback(async (edit: (state: DemoState) => DemoState) => {
+    await commitWorkspace(async (current) => {
+      const section = page === 'financeiro' ? 'finance' : 'operations';
+      return preview ? preview.update(edit) : await api<Envelope>(`/api/demo/${section}`, {
+        method: 'PUT',
+        body: { revision: current.revision, data: edit(workspace(current))[section] },
+      });
+    });
+  }, [commitWorkspace, page, preview]);
+
+  const deleteTitle = useCallback(async (titleId: string) => {
+    await commitWorkspace(async (current) => {
+      if (preview) {
+        return preview.update((state) => {
+          const next = structuredClone(state.finance);
+          removeFinanceTitle(next, titleId);
+          return { ...state, finance: next };
+        });
+      }
+      return await api<Envelope>(`/api/demo/titles/${encodeURIComponent(titleId)}?revision=${current.revision}`, {
+        method: 'DELETE',
+      });
+    });
+  }, [commitWorkspace, preview]);
 
   const recurrences = useMemo<ModuleContext['recurrences']>(() => {
     const base = '/api/demo/recurrences';
@@ -380,10 +413,10 @@ function Dashboard(session: DashboardSession) {
   }), [newerSnapshot, state, canAccessFinance, notificationDate]);
   const attachments = useMemo(() => preview?.attachments ?? createAttachmentAccess(onExpired), [preview, onExpired]);
   const context: ModuleContext = useMemo(() => ({
-    state, filters, actor: user.name, reference: localDate(), isPreview,
+    state, filters, actor: user.name, teamMembers, reference: localDate(), isPreview,
     canEdit: page === 'financeiro' ? canEditFinance : canEditOperations,
-    canEditFinance, canAccessFinance, dialogSession, openCompanyStatement, openServiceAgreement, getState, updateState, attachments, recurrences, navigate,
-  }), [state, filters, user.name, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, dialogSession, getState, updateState, attachments, recurrences, navigate]);
+    canEditFinance, canAccessFinance, dialogSession, openCompanyStatement, openServiceAgreement, getState, updateState, deleteTitle, attachments, recurrences, navigate,
+  }), [state, filters, user.name, teamMembers, page, isPreview, canEditFinance, canEditOperations, canAccessFinance, dialogSession, getState, updateState, deleteTitle, attachments, recurrences, navigate]);
   const openAccount = () => accountDialog.current?.showModal();
   const initials = user.name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
 

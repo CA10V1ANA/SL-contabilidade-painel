@@ -8,6 +8,7 @@ export type RecurrenceRule = {
   amount: number;
   accountId: string;
   dueDay: number;
+  dueMonthOffset?: 0 | 1;
   startMonth: string;
   active: boolean;
 };
@@ -43,9 +44,10 @@ type Receivable = {
 const category = 'Honorários contábeis';
 const businessDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' });
 const validMonth = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+const futureMonthsWindow = 12;
 
-export function recurrenceMonths(today = businessDate.format()): [string, string] {
-  return [today.slice(0, 7), monthRange(today, 1).start.slice(0, 7)];
+export function recurrenceMonths(today = businessDate.format()): string[] {
+  return Array.from({ length: futureMonthsWindow + 1 }, (_, offset) => monthRange(today, offset).start.slice(0, 7));
 }
 
 type Company = DemoState['operations']['clients'][number];
@@ -60,7 +62,7 @@ export function createRecurrencePreview(read: () => PreviewWorkspace, update: (s
 
   function recurrenceRules(): RecurrenceRules {
     const { revision } = read();
-    return { revision, rules: [...rules.values()].map(rule => ({ ...rule })) };
+    return { revision, rules: [...rules.values()].map(rule => ({ dueMonthOffset: 0, ...rule })) };
   }
 
   function saveRecurrence(payerId: string, { revision, ...fields }: RecurrenceSave): RecurrenceRules {
@@ -70,6 +72,7 @@ export function createRecurrencePreview(read: () => PreviewWorkspace, update: (s
     const { accounts } = workspace.state.finance;
     const payer = clients.find(company => company.id === payerId);
     const description = fields.description.trim();
+    const dueMonthOffset = fields.dueMonthOffset ?? 0;
     if (!eligiblePayer(payer) && (fields.active || !rules.has(payerId))) {
       throw new ApiError(422, 'Selecione uma empresa pagadora ativa que não dependa de outra pagadora.');
     }
@@ -77,16 +80,16 @@ export function createRecurrencePreview(read: () => PreviewWorkspace, update: (s
     if (!description || description.length > 120) throw new ApiError(422, 'Informe uma descrição com até 120 caracteres.');
     if (!Number.isSafeInteger(fields.amount) || fields.amount <= 0) throw new ApiError(422, 'Informe um valor maior que zero.');
     if (!Number.isInteger(fields.dueDay) || fields.dueDay < 1 || fields.dueDay > 31) throw new ApiError(422, 'Informe um dia de vencimento de 1 a 31.');
+    if (dueMonthOffset !== 0 && dueMonthOffset !== 1) throw new ApiError(422, 'Selecione se o vencimento ocorre no mesmo mês ou no mês seguinte.');
     if (!validMonth.test(fields.startMonth)) throw new ApiError(422, 'Informe um mês de início válido.');
-    rules.set(payerId, { ...fields, payerId, description });
+    rules.set(payerId, { ...fields, payerId, description, dueMonthOffset });
     update(workspace.state);
     return recurrenceRules();
   }
 
   function previewRecurrences(competence: string): RecurrenceBatch {
     const { revision, state } = read();
-    if (!recurrenceMonths().includes(competence)) throw new ApiError(422, 'Selecione o mês atual ou o próximo mês.');
-    const lastDay = Number(monthRange(`${competence}-01`).end.slice(-2));
+    if (!recurrenceMonths().includes(competence)) throw new ApiError(422, 'Escolha um mês entre o mês atual e os próximos 12 meses.');
     const clients = new Map(state.operations.clients.map(client => [client.id, client]));
     const accounts = new Map(state.finance.accounts.map(account => [account.id, account]));
     const receivables: Receivable[] = listTitles(state.finance, { direction: 'receber' });
@@ -108,12 +111,15 @@ export function createRecurrencePreview(read: () => PreviewWorkspace, update: (s
     const rows = [...rules.values()].map((rule): RecurrenceRow => {
       const payer = clients.get(rule.payerId);
       const account = accounts.get(rule.accountId);
+      const dueMonthRange = monthRange(`${competence}-01`, rule.dueMonthOffset ?? 0);
+      const dueMonth = dueMonthRange.start.slice(0, 7);
+      const lastDay = Number(dueMonthRange.end.slice(-2));
       const row = {
         payerId: rule.payerId,
         payerName: payer?.name ?? 'Empresa indisponível',
         accountName: account?.name ?? 'Conta indisponível',
         amount: rule.amount,
-        dueDate: `${competence}-${String(Math.min(rule.dueDay, lastDay)).padStart(2, '0')}`,
+        dueDate: `${dueMonth}-${String(Math.min(rule.dueDay, lastDay)).padStart(2, '0')}`,
       };
       const titleId = issued.get(rule.payerId);
       if (titleId) {

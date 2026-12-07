@@ -3,7 +3,7 @@ from os import getenv
 from typing import Annotated, Any
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -12,7 +12,7 @@ from . import database, managed_finance, movement_attachments, recurrences
 from .auth import PublicUser, get_current_user, initialize_auth, recheck_user_for_access, require_same_origin, router as auth_router
 from .documents import router as documents_router
 from .http_security import ApiSecurityMiddleware
-from .models import FinanceWrite, OperationsWrite, RecordId
+from .models import FinanceWrite, MAX_INTEGER, OperationsWrite, RecordId
 
 api_docs = getenv('SL_ENABLE_API_DOCS') == '1' and getenv('VERCEL') != '1' and getenv('SL_SECURE_COOKIES') != '1'
 app = FastAPI(
@@ -144,6 +144,21 @@ def save_finance(payload: FinanceWrite, request: Request, response: Response, us
     return _save_demo_section('finance', payload, request, response, user)
 
 
+@app.delete('/api/demo/titles/{title_id}', response_model=SnapshotResult, dependencies=[Depends(require_same_origin)])
+def delete_demo_title(
+    title_id: RecordId,
+    revision: Annotated[int, Query(ge=0, le=MAX_INTEGER - 1)],
+    request: Request,
+    response: Response,
+    user: Annotated[PublicUser, Depends(can_write_finance)],
+):
+    response.headers['Cache-Control'] = 'no-store'
+    snapshot = database.delete_title(title_id, revision, authorize=_write_actor(request, user))
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail='O lançamento não foi encontrado.')
+    return scoped_snapshot(snapshot, user)
+
+
 @app.get('/api/managed-finance/{company_id}')
 def read_managed_finance(company_id: RecordId, request: Request, user: Annotated[PublicUser, Depends(can_read_finance)]):
     result = managed_finance.read(
@@ -161,6 +176,20 @@ def write_managed_finance(company_id: RecordId, payload: FinanceWrite, request: 
     result = managed_finance.write(company_id, payload.revision, data, authorize=_write_actor(request, user))
     if result is None:
         raise HTTPException(status_code=404, detail='A empresa não foi encontrada.')
+    return result
+
+
+@app.delete('/api/managed-finance/{company_id}/titles/{title_id}', dependencies=[Depends(require_same_origin)])
+def delete_managed_title(
+    company_id: RecordId,
+    title_id: RecordId,
+    revision: Annotated[int, Query(ge=0, le=MAX_INTEGER - 1)],
+    request: Request,
+    user: Annotated[PublicUser, Depends(can_write_finance)],
+):
+    result = managed_finance.delete_title(company_id, title_id, revision, authorize=_write_actor(request, user))
+    if result is None:
+        raise HTTPException(status_code=404, detail='O lançamento ou a empresa não foi encontrado.')
     return result
 
 

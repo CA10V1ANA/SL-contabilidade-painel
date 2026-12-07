@@ -214,6 +214,15 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
         self.assertEqual((after_cancel['rows'][0]['status'], after_cancel['rows'][0]['titleId']), ('issued', title['id']))
         self.assertEqual((await self.request('POST', f'{path}/generate', {**batch, 'revision': cancelled['revision']}, admin))[0], 422)
 
+        self.assertEqual((await self.request('DELETE', f"/api/demo/titles/{title['id']}?revision={cancelled['revision']}", cookie=admin, origin=''))[0], 403)
+        status, deleted, _ = await self.request('DELETE', f"/api/demo/titles/{title['id']}?revision={cancelled['revision']}", cookie=admin)
+        self.assertEqual(status, 200, deleted)
+        self.assertFalse(any(item['id'] == title['id'] for item in deleted['state']['finance']['titles']))
+        status, after_delete, _ = await self.request('GET', preview_path, cookie=admin)
+        self.assertEqual(status, 200, after_delete)
+        self.assertEqual(after_delete['rows'][0]['status'], 'ready')
+        self.assertEqual((await self.request('GET', '/api/team/names', cookie=admin))[1], [first.name])
+
     async def test_managed_finance_isolated_by_company_and_role(self):
         first = auth.Identity(name='Equipe de teste', email='admin@example.com', password='M3d1r-R0cha-Azul!')
         administrator, _token = auth.create_first_admin(first)
@@ -268,6 +277,11 @@ class AuthPostgresTests(IsolatedAsyncioTestCase):
             cookie = self.session_cookie(headers)
             self.assertEqual((await self.request('GET', alpha, cookie=cookie))[0], read_status)
             self.assertEqual((await self.request('PUT', alpha, body, cookie))[0], 403)
+            self.assertEqual((await self.request('DELETE', f"{alpha}/titles/{title['id']}?revision=1", cookie=cookie))[0], 403)
+
+        status, after_delete, _ = await self.request('DELETE', f"{alpha}/titles/{title['id']}?revision=1", cookie=admin)
+        self.assertEqual(status, 200, after_delete)
+        self.assertEqual(after_delete['finance']['titles'], [])
 
     async def test_collection_history_is_stamped_immutable_and_compatible_with_older_clients(self):
         first = auth.Identity(name='Equipe de cobrança', email='admin@example.com', password='M3d1r-R0cha-Azul!')

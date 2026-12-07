@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import type { DemoState, Navigate } from './app';
-import { financeOverview, listMovements, localDate, money, monthRange, shortDate } from './finance.js';
+import { collectionOwnerSummary, financeOverview, listMovements, localDate, money, monthRange, shortDate } from './finance.js';
 import { operationSummary } from './operations.js';
 import { dateLabel, titleCase } from './shared.js';
 import { icon } from './icons.js';
@@ -343,6 +343,95 @@ function Deadlines({ summary, navigate }: { summary: AgendaSummary; navigate: Na
   </section>;
 }
 
+const shareFormat = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 0 });
+
+function ownerInitials(name: string) {
+  return name.trim().split(/\s+/u).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase('pt-BR');
+}
+
+function CollectionOwners({ state, query, navigate }: {
+  state: DemoState; query: Query; navigate: Navigate;
+}) {
+  const rows = collectionOwnerSummary(state.finance, state.operations.clients, query);
+  const hasAssigned = rows.some((entry) => entry.assigned);
+  const totalReceived = rows.reduce((sum, entry) => sum + entry.received, 0);
+  const totalReceivable = rows.reduce((sum, entry) => sum + entry.receivable, 0);
+  const totalOverdue = rows.reduce((sum, entry) => sum + entry.overdue, 0);
+
+  return <section className="panel owner-report" aria-labelledby="collection-owners-heading">
+    <div className="panel-heading">
+      <div>
+        <h2 id="collection-owners-heading">Cobranças por responsável</h2>
+        <p>Recebimentos no período, carteira a receber e inadimplência por responsável pela cobrança</p>
+      </div>
+      <button type="button" className="text-link" onClick={() => navigate('clientes')}>
+        {hasAssigned ? 'Definir nos clientes' : 'Configurar nos clientes'} <Icon name="chevron-right" size={16} />
+      </button>
+    </div>
+    {!hasAssigned && rows.length > 0 && <p className="owner-report-hint">
+      Atribua o responsável pela cobrança na aba de clientes para separar os recebimentos e a inadimplência de cada pessoa.
+    </p>}
+    {rows.length ? <div className="table-scroll"><table className="data-table owner-table">
+      <caption className="sr-only">Recebimentos, valores a receber e inadimplência por responsável pela cobrança</caption>
+      <thead>
+        <tr>
+          <th scope="col">Responsável</th>
+          <th scope="col" className="numeric">Recebido no período</th>
+          <th scope="col" className="numeric">A receber</th>
+          <th scope="col" className="numeric">Inadimplência</th>
+        </tr>
+      </thead>
+      <tbody>{rows.map((entry) => {
+        const rate = entry.receivable > 0 ? shareFormat.format(entry.overdue / entry.receivable) : '';
+        return <tr key={entry.key}>
+          <td>
+            <button type="button" className="owner-identity" onClick={() => navigate('financeiro', { ...query, metric: 'receivable', collectionOwner: entry.key })}>
+              <span className={`owner-avatar${entry.assigned ? '' : ' owner-avatar--unassigned'}`} aria-hidden="true">
+                {entry.assigned ? ownerInitials(entry.label) : <Icon name="user" size={15} />}
+              </span>
+              <span>
+                <strong>{entry.label}</strong>
+                <small>{entry.assigned
+                  ? `${entry.clientCount} ${entry.clientCount === 1 ? 'empresa' : 'empresas'}`
+                  : 'Clientes sem responsável definido'}</small>
+              </span>
+            </button>
+          </td>
+          <td className="numeric">
+            <button type="button" className="table-link owner-metric-link" onClick={() => navigate('financeiro', { ...query, metric: 'received', collectionOwner: entry.key })}>
+              {money(entry.received)}
+            </button>
+          </td>
+          <td className="numeric">
+            <button type="button" className="table-link owner-metric-link" onClick={() => navigate('financeiro', { ...query, metric: 'receivable', collectionOwner: entry.key })}>
+              {money(entry.receivable)}
+            </button>
+            <small className="owner-metric-note">{entry.openCount} {entry.openCount === 1 ? 'cobrança em aberto' : 'cobranças em aberto'}</small>
+          </td>
+          <td className="numeric">
+            {entry.overdue > 0 ? <>
+              <button type="button" className="table-link owner-metric-link owner-metric-link--overdue" onClick={() => navigate('financeiro', { ...query, metric: 'overdueReceivable', collectionOwner: entry.key })}>
+                {money(entry.overdue)}
+              </button>
+              <small className="owner-metric-note owner-metric-note--overdue">
+                {entry.overdueCount} {entry.overdueCount === 1 ? 'vencida' : 'vencidas'}{rate ? ` · ${rate}` : ''}
+              </small>
+            </> : <span className="owner-clear-pill">Em dia</span>}
+          </td>
+        </tr>;
+      })}</tbody>
+      {rows.length > 1 && <tfoot>
+        <tr>
+          <th scope="row">Total</th>
+          <td className="numeric">{money(totalReceived)}</td>
+          <td className="numeric">{money(totalReceivable)}</td>
+          <td className={`numeric${totalOverdue > 0 ? ' owner-total-overdue' : ''}`}>{money(totalOverdue)}</td>
+        </tr>
+      </tfoot>}
+    </table></div> : <p className="empty">Nenhuma cobrança ou responsável cadastrado no momento.</p>}
+  </section>;
+}
+
 export function Overview({ state, navigate, canAccessFinance, canEditFinance, query, setQuery }: {
   state: DemoState; navigate: Navigate; canAccessFinance: boolean; canEditFinance: boolean;
   query: Query; setQuery: (query: Query) => void;
@@ -361,6 +450,7 @@ export function Overview({ state, navigate, canAccessFinance, canEditFinance, qu
     {summary && <>
       <FilterBar query={query} onChange={setQuery} accounts={state.finance.accounts} />
       <CashCards summary={summary} query={query} navigate={navigate} />
+      <CollectionOwners state={state} query={query} navigate={navigate} />
     </>}
     <div className={summary ? 'dashboard-grid secondary-grid' : 'operation-only'}>
       {summary && <Movements state={state} query={query} navigate={navigate} />}
@@ -378,9 +468,10 @@ export function Reports({ state, navigate, query, setQuery }: {
 }) {
   const summary = financeOverview(state.finance, query);
   return <>
-    <div className="page-heading"><div><h1>Relatórios</h1><p>Consulte o caixa, os vencidos e os recebimentos por categoria.</p></div></div>
+    <div className="page-heading"><div><h1>Relatórios</h1><p>Consulte o caixa, a inadimplência por responsável e os recebimentos por categoria.</p></div></div>
     <FilterBar query={query} onChange={setQuery} accounts={state.finance.accounts} />
     <CashCards summary={summary} query={query} navigate={navigate} />
+    <CollectionOwners state={state} query={query} navigate={navigate} />
     <div className="dashboard-grid">
       <Flow series={summary.series} query={query} navigate={navigate} />
       <Receivables aging={summary.aging} query={query} navigate={navigate} total={summary.receivable} />

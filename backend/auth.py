@@ -569,6 +569,17 @@ def _admin_write_lock(connection: Connection, admin: PublicUser, request: Reques
         raise HTTPException(status_code=403, detail='Esta conta não pode mais gerenciar usuários.')
 
 
+@router.get('/api/team/names', response_model=list[str])
+def list_team_names(request: Request, response: Response, user: Annotated[PublicUser, Depends(get_current_user)]) -> list[str]:
+    _no_store(response)
+    with connect() as connection:
+        recheck_user_for_access(connection, request, user)
+        rows = connection.execute(
+            'SELECT name FROM sl_user_account WHERE active GROUP BY name ORDER BY lower(name), name'
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
 @router.get('/api/users', response_model=list[PublicUser])
 def list_users(request: Request, response: Response, admin: Annotated[PublicUser, Depends(require_admin)]) -> list[PublicUser]:
     _no_store(response)

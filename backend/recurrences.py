@@ -9,6 +9,7 @@ from . import database
 from .models import Cents, RecordId, SectionWrite, valid_text
 
 MONTHLY_CATEGORY = 'Honorários contábeis'
+MAX_FUTURE_MONTHS = 12
 Month = Annotated[str, StringConstraints(pattern=r'^[0-9]{4}-(0[1-9]|1[0-2])$')]
 
 
@@ -24,6 +25,7 @@ class RecurrenceWrite(SectionWrite):
     amount: Cents
     accountId: RecordId
     dueDay: Annotated[int, Field(ge=1, le=31)]
+    dueMonthOffset: Annotated[int, Field(ge=0, le=1)] = 0
     startMonth: Month
     active: bool
 
@@ -51,19 +53,27 @@ def _today(connection):
     return connection.execute("SELECT (clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date").fetchone()[0]
 
 
+def _add_months(year: int, month: int, offset: int) -> tuple[int, int]:
+    total = year * 12 + (month - 1) + offset
+    target_year, zero_month = divmod(total, 12)
+    return target_year, zero_month + 1
+
+
 def _validate_competence(competence: str, today: date):
-    current = today.isoformat()[:7]
-    next_month = f'{today.year + (today.month == 12):04d}-{today.month % 12 + 1:02d}'
-    if competence not in {current, next_month}:
-        raise database.InvalidSnapshot('Escolha o mês atual ou o próximo mês.')
+    allowed = {
+        f'{year:04d}-{month:02d}'
+        for year, month in (_add_months(today.year, today.month, offset) for offset in range(MAX_FUTURE_MONTHS + 1))
+    }
+    if competence not in allowed:
+        raise database.InvalidSnapshot('Escolha um mês entre o mês atual e os próximos 12 meses.')
 
 
 def _rules(connection):
     rows = connection.execute('''
-        SELECT payer_id, description, amount, account_id, due_day, start_month, active
+        SELECT payer_id, description, amount, account_id, due_day, due_month_offset, start_month, active
         FROM sl_demo_recurrence ORDER BY payer_id
     ''').fetchall()
-    keys = ('payerId', 'description', 'amount', 'accountId', 'dueDay', 'startMonth', 'active')
+    keys = ('payerId', 'description', 'amount', 'accountId', 'dueDay', 'dueMonthOffset', 'startMonth', 'active')
     return [dict(zip(keys, row, strict=True)) for row in rows]
 
 
@@ -92,7 +102,6 @@ def _preview_rows(state, rules, emissions, competence):
             manual[title.get('clientId')] = title
 
     year, month = map(int, competence.split('-'))
-    last_day = monthrange(year, month)[1]
     rows = []
     for rule in rules:
         payer = rule['payerId']
@@ -115,13 +124,15 @@ def _preview_rows(state, rules, emissions, competence):
         else:
             status = 'ready'
 
+        due_year, due_month = _add_months(year, month, rule.get('dueMonthOffset', 0))
+        last_day = monthrange(due_year, due_month)[1]
         predicted_day = min(rule['dueDay'], last_day)
         row = {
             'payerId': payer,
             'payerName': company['name'] if company else 'Empresa indisponível',
             'accountName': accounts.get((title or rule)['accountId'], 'Conta indisponível'),
             'amount': (title or rule)['amount'],
-            'dueDate': title['dueDate'] if title else date(year, month, predicted_day).isoformat(),
+            'dueDate': title['dueDate'] if title else date(due_year, due_month, predicted_day).isoformat(),
             'status': status,
         }
         if title:
@@ -166,14 +177,15 @@ def save(payer_id: str, payload: RecurrenceWrite, *, authorize):
         if existing != rule:
             connection.execute('''
                 INSERT INTO sl_demo_recurrence (
-                    payer_id, description, amount, account_id, due_day, start_month, active, updated_by
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    payer_id, description, amount, account_id, due_day, due_month_offset, start_month, active, updated_by
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (payer_id) DO UPDATE SET
                     description = excluded.description, amount = excluded.amount, account_id = excluded.account_id,
-                    due_day = excluded.due_day, start_month = excluded.start_month, active = excluded.active,
+                    due_day = excluded.due_day, due_month_offset = excluded.due_month_offset,
+                    start_month = excluded.start_month, active = excluded.active,
                     updated_by = excluded.updated_by, updated_at = now()
             ''', (payer_id, payload.description, payload.amount, payload.accountId, payload.dueDay,
-                  payload.startMonth, payload.active, user_id))
+                  payload.dueMonthOffset, payload.startMonth, payload.active, user_id))
             revision = database._advance_revision(connection)
             rules = _rules(connection)
         return {'revision': revision, 'rules': rules}

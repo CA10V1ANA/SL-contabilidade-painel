@@ -350,6 +350,67 @@ def save_section(
         return _persist_snapshot(connection, revision, previous, {**previous, section: data})
 
 
+def _remove_title_from_finance(finance: dict, title_id: str) -> dict | None:
+    if not any(title['id'] == title_id for title in finance['titles']):
+        return None
+    title_movements = [movement for movement in finance['settlements'] if movement['titleId'] == title_id]
+    reversed_ids = {movement.get('originalId') for movement in title_movements if movement['kind'] == 'reversal'}
+    if any(movement['kind'] == 'settlement' and movement['id'] not in reversed_ids for movement in title_movements):
+        raise InvalidSnapshot('Estorne todas as baixas ativas antes de excluir este lançamento.')
+
+    audit = []
+    for event in finance['audit']:
+        if event['titleId'] == title_id:
+            continue
+        if event.get('replacementTitleId') == title_id:
+            audit.append({key: value for key, value in event.items() if key != 'replacementTitleId'})
+        else:
+            audit.append(event)
+    return {
+        **finance,
+        'titles': [title for title in finance['titles'] if title['id'] != title_id],
+        'settlements': [movement for movement in finance['settlements'] if movement['titleId'] != title_id],
+        'audit': audit,
+        'collectionEvents': [event for event in finance.get('collectionEvents', []) if event['titleId'] != title_id],
+    }
+
+
+def delete_title(
+    title_id: str, revision: int, *,
+    authorize: Callable[[psycopg.Connection], tuple[str, str]],
+):
+    initialize()
+    with connect() as connection:
+        connection.execute("SET LOCAL lock_timeout = '5s'")
+        authorize(connection)
+        previous = _locked_state(connection, revision)
+        updated_finance = _remove_title_from_finance(previous['finance'], title_id)
+        if updated_finance is None:
+            return None
+        next_state = {**previous, 'finance': updated_finance}
+        try:
+            Snapshot.model_validate(next_state)
+        except ValidationError as problem:
+            message = problem.errors(include_input=False, include_url=False)[0]['msg'].removeprefix('Value error, ')
+            raise InvalidSnapshot(message) from problem
+
+        connection.execute(
+            "UPDATE sl_demo_audit SET payload = payload - 'replacementTitleId' WHERE payload ->> 'replacementTitleId' = %s",
+            (title_id,),
+        )
+        connection.execute('DELETE FROM sl_demo_recurrence_emission WHERE title_id = %s', (title_id,))
+        connection.execute('DELETE FROM sl_demo_collection_event WHERE title_id = %s', (title_id,))
+        connection.execute('DELETE FROM sl_demo_audit WHERE title_id = %s', (title_id,))
+        connection.execute(
+            'DELETE FROM sl_demo_movement_attachment WHERE movement_id IN (SELECT id FROM sl_demo_movement WHERE title_id = %s)',
+            (title_id,),
+        )
+        connection.execute("DELETE FROM sl_demo_movement WHERE title_id = %s AND kind = 'reversal'", (title_id,))
+        connection.execute('DELETE FROM sl_demo_movement WHERE title_id = %s', (title_id,))
+        connection.execute('DELETE FROM sl_demo_title WHERE id = %s', (title_id,))
+        return {'revision': _advance_revision(connection), 'state': next_state}
+
+
 def seed_empty_snapshot(state: dict):
     initialize()
     with connect() as connection:

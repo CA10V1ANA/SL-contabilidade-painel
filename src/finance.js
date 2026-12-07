@@ -4,9 +4,11 @@ const moneyFormatter = new Intl.NumberFormat('pt-BR', { style: 'currency', curre
 const demoAuthor = 'Equipe SL';
 const day = 86_400_000;
 
+export const UNASSIGNED_COLLECTION_OWNER = '__unassigned__';
+
 export const categories = {
   receber: ['Honorários contábeis', 'Abertura de empresa', 'Alteração cadastral', 'Baixa de empresa', 'Serviços para MEI', 'Assessoria trabalhista', 'Assessoria fiscal', 'Imposto de Renda', 'Certificado digital', 'Coworking', 'Endereço fiscal', 'Outras receitas'],
-  pagar: ['Locação', 'Sistemas e licenças', 'Serviços terceirizados', 'Marketing', 'Internet e telefonia', 'Material de escritório', 'Despesas administrativas', 'Outras despesas'],
+  pagar: ['Locação', 'Sistemas e licenças', 'Serviços terceirizados', 'Marketing', 'Internet e telefonia', 'Material de escritório', 'Despesas administrativas', 'Empréstimo', 'Financiamento', 'Consórcio', 'Outras despesas'],
 };
 
 export function localDate(date = new Date()) {
@@ -163,12 +165,27 @@ function metricAmount(title, filters) {
   }
 }
 
+function clientCollectionOwner(client) {
+  return String(client?.collectionOwner ?? '').trim();
+}
+
+function matchesCollectionOwner(title, collectionOwner, clientMap) {
+  if (!collectionOwner || collectionOwner === 'all') return true;
+  const owner = title.clientId ? clientCollectionOwner(clientMap.get(title.clientId)) : '';
+  if (collectionOwner === UNASSIGNED_COLLECTION_OWNER) return !owner;
+  return textKey(owner) === textKey(collectionOwner);
+}
+
 export function listTitles(finance, filters = {}) {
   const {
     direction, clientId, serviceId, category, status, start, end, accountId, metric,
+    collectionOwner, clients,
     reference = localDate(), projectionEnd = addDays(reference, 30),
   } = filters;
   const query = textKey(filters.query);
+  const clientMap = collectionOwner && collectionOwner !== 'all'
+    ? new Map((clients ?? []).map((client) => [client.id, client]))
+    : null;
   const movementIndex = movementsByTitle(finance, reference);
   const cancellations = titleCancellations(finance, reference);
   return finance.titles.filter((title) => title.issuedDate <= reference
@@ -176,6 +193,7 @@ export function listTitles(finance, filters = {}) {
     && (!clientId || title.clientId === clientId)
     && (!serviceId || title.serviceId === serviceId)
     && (!category || category === 'all' || title.category === category)
+    && (!clientMap || matchesCollectionOwner(title, collectionOwner, clientMap))
     && (!query || textKey(`${title.id} ${title.party} ${title.description} ${title.category}`).includes(query))
     && (metric || (matchAccount(title.accountId, accountId) && inRange(title.dueDate, start, end))))
     .map((title) => viewTitle(title, movementIndex.get(title.id) ?? [], reference, cancellations.get(title.id)))
@@ -187,8 +205,11 @@ export function listTitles(finance, filters = {}) {
 }
 
 export function listMovements(finance, filters = {}) {
-  const { start, end, reference = localDate(), accountId, direction, clientId, serviceId } = filters;
+  const { start, end, reference = localDate(), accountId, direction, clientId, serviceId, collectionOwner, clients } = filters;
   const query = textKey(filters.query);
+  const clientMap = collectionOwner && collectionOwner !== 'all'
+    ? new Map((clients ?? []).map((client) => [client.id, client]))
+    : null;
   const titleIndex = new Map(finance.titles.map((title) => [title.id, title]));
   const reversed = new Set(finance.settlements.filter((movement) => movement.kind === 'reversal' && movement.date <= reference).map((movement) => movement.originalId));
   return finance.settlements.filter((movement) => movement.date <= reference && inRange(movement.date, start, end) && matchAccount(movement.accountId, accountId))
@@ -208,8 +229,84 @@ export function listMovements(finance, filters = {}) {
     .filter((movement) => (!direction || direction === 'all' || movement.direction === direction)
       && (!clientId || movement.title.clientId === clientId)
       && (!serviceId || movement.title.serviceId === serviceId)
+      && (!clientMap || matchesCollectionOwner(movement.title, collectionOwner, clientMap))
       && (!query || textKey(`${movement.titleId} ${movement.description} ${movement.party} ${movement.author} ${movement.reason ?? ''}`).includes(query)))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+}
+
+export function collectionOwnerOptions(clients = [], extraNames = []) {
+  const seen = new Map();
+  for (const name of [...clients.map(clientCollectionOwner), ...extraNames.map((item) => String(item ?? '').trim())]) {
+    if (!name) continue;
+    const key = textKey(name);
+    if (!seen.has(key)) seen.set(key, name);
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
+export function collectionOwnerSummary(finance, clients = [], filters = {}) {
+  const { reference = localDate(), accountId } = filters;
+  const month = monthRange(reference);
+  const start = filters.start || month.start;
+  const end = filters.end || month.end;
+  const clientMap = new Map(clients.map((client) => [client.id, client]));
+  const buckets = new Map();
+
+  function ensureBucket(rawOwner) {
+    const trimmed = String(rawOwner ?? '').trim();
+    const assigned = Boolean(trimmed);
+    const key = assigned ? textKey(trimmed) : UNASSIGNED_COLLECTION_OWNER;
+    if (!buckets.has(key)) {
+      buckets.set(key, {
+        key: assigned ? trimmed : UNASSIGNED_COLLECTION_OWNER,
+        label: assigned ? trimmed : 'Sem responsável',
+        assigned,
+        clientCount: 0,
+        openCount: 0,
+        overdueCount: 0,
+        received: 0,
+        receivable: 0,
+        upcoming: 0,
+        overdue: 0,
+      });
+    }
+    return buckets.get(key);
+  }
+
+  for (const client of clients) {
+    if (client.status === 'archived') continue;
+    const owner = clientCollectionOwner(client);
+    if (owner) ensureBucket(owner).clientCount += 1;
+  }
+
+  for (const title of listTitles(finance, { reference, accountId, direction: 'receber', status: 'em-aberto' })) {
+    const owner = title.clientId ? clientCollectionOwner(clientMap.get(title.clientId)) : '';
+    const entry = ensureBucket(owner);
+    entry.receivable += title.remaining;
+    entry.openCount += 1;
+    if (title.overdue) {
+      entry.overdue += title.remaining;
+      entry.overdueCount += 1;
+    } else {
+      entry.upcoming += title.remaining;
+    }
+  }
+
+  for (const movement of listMovements(finance, { reference, accountId, direction: 'receber', start, end })) {
+    const owner = movement.title.clientId ? clientCollectionOwner(clientMap.get(movement.title.clientId)) : '';
+    const entry = ensureBucket(owner);
+    entry.received += signedAmount(movement);
+  }
+
+  const unassigned = buckets.get(UNASSIGNED_COLLECTION_OWNER);
+  if (unassigned && unassigned.received === 0 && unassigned.receivable === 0 && unassigned.overdue === 0) {
+    buckets.delete(UNASSIGNED_COLLECTION_OWNER);
+  }
+
+  return [...buckets.values()].sort((a, b) => {
+    if (a.assigned !== b.assigned) return a.assigned ? -1 : 1;
+    return b.overdue - a.overdue || b.receivable - a.receivable || a.label.localeCompare(b.label, 'pt-BR');
+  });
 }
 
 export function companyFinanceSummary(finance, clientId, reference = localDate()) {
@@ -400,6 +497,35 @@ export function correctTitle(finance, id, { reason, author, requestId }, replace
   const newTitle = replacement ? createTitle(finance, { ...replacement, author, issuedDate: date, requestId: null }, id, availableCategories) : null;
   audit(finance, 'title-cancelled', id, { date, author, requestId }, reason, newTitle?.id);
   return newTitle;
+}
+
+export function canDeleteTitle(finance, id) {
+  if (!finance.titles.some((entry) => entry.id === id)) return false;
+  const movements = finance.settlements.filter((movement) => movement.titleId === id);
+  const reversedIds = new Set(movements.filter((movement) => movement.kind === 'reversal').map((movement) => movement.originalId));
+  return !movements.some((movement) => movement.kind === 'settlement' && !reversedIds.has(movement.id));
+}
+
+export function deleteTitle(finance, id) {
+  const index = finance.titles.findIndex((entry) => entry.id === id);
+  if (index === -1) throw new Error('Lançamento não encontrado.');
+  if (!canDeleteTitle(finance, id)) {
+    throw new Error('Estorne todas as baixas ativas antes de excluir este lançamento.');
+  }
+  const [removed] = finance.titles.splice(index, 1);
+  finance.settlements = finance.settlements.filter((movement) => movement.titleId !== id);
+  finance.audit = finance.audit
+    .filter((entry) => entry.titleId !== id)
+    .map((entry) => {
+      if (entry.replacementTitleId !== id) return entry;
+      const cleaned = { ...entry };
+      delete cleaned.replacementTitleId;
+      return cleaned;
+    });
+  if (Array.isArray(finance.collectionEvents)) {
+    finance.collectionEvents = finance.collectionEvents.filter((event) => event.titleId !== id);
+  }
+  return removed;
 }
 
 export function recordSettlement(finance, id, input) {

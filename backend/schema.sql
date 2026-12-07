@@ -100,11 +100,26 @@ CREATE TABLE IF NOT EXISTS sl_demo_recurrence (
     amount bigint NOT NULL CHECK (amount BETWEEN 1 AND 9007199254740991),
     account_id text NOT NULL REFERENCES sl_demo_account(id),
     due_day smallint NOT NULL CHECK (due_day BETWEEN 1 AND 31),
+    due_month_offset smallint NOT NULL DEFAULT 0 CHECK (due_month_offset IN (0, 1)),
     start_month text NOT NULL CHECK (start_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
     active boolean NOT NULL,
     updated_by text NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE sl_demo_recurrence
+    ADD COLUMN IF NOT EXISTS due_month_offset smallint NOT NULL DEFAULT 0;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'sl_demo_recurrence'::regclass AND conname = 'sl_demo_recurrence_due_month_offset_check'
+    ) THEN
+        ALTER TABLE sl_demo_recurrence
+            ADD CONSTRAINT sl_demo_recurrence_due_month_offset_check CHECK (due_month_offset IN (0, 1));
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS sl_demo_recurrence_emission (
     payer_id text NOT NULL REFERENCES sl_demo_recurrence(payer_id),

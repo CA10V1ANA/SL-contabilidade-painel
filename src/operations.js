@@ -1,6 +1,9 @@
 import { icon } from './icons.js';
 import { companyOptionLabel, escapeHtml as esc, showSessionDialog } from './shared.js';
-import { companyFinanceSummary, hasActiveTitle, localDate, money, monthRange, resolveBillingPayer, shortDate } from './finance.js';
+import {
+  collectionOwnerOptions, companyFinanceSummary, hasActiveTitle, localDate, money, monthRange,
+  resolveBillingPayer, shortDate, UNASSIGNED_COLLECTION_OWNER,
+} from './finance.js';
 import { activeProcesses, agendaRows } from './agenda.js';
 import { notifyAction } from './action-feedback.js';
 
@@ -101,11 +104,19 @@ function openingChecklist() {
   return openingItems.map(([id, title]) => ({ id, title, status: 'requested', history: [] }));
 }
 
+const demoCollectionOwners = {
+  horizonte: 'Ana Beatriz', lumina: 'Ana Beatriz', aurora: 'Ana Beatriz', 'flor-de-sal': 'Ana Beatriz',
+  'vila-verde': 'Ana Beatriz', 'casa-oliva': 'Ana Beatriz', 'atelier-cedro': 'Ana Beatriz',
+  vertice: 'Lucas Martins', nexo: 'Lucas Martins', 'campo-norte': 'Lucas Martins',
+  movimento: 'Lucas Martins', brisa: 'Lucas Martins',
+};
+
 export function createOperations(reference = today()) {
   const clients = clientDirectory.map(([id, name, contactName, segment, status = 'active']) => ({
     id, name, contactName, segment, status,
     legalName: status === 'provisional' ? '' : name,
     cnpj: '', address: '', phone: '', email: id + '@exemplo.test', payerName: '',
+    collectionOwner: demoCollectionOwners[id] ?? '',
     billingCompanyId: id === 'brisa' ? 'nexo' : '',
     billingNote: id === 'brisa' ? 'As duas empresas pertencem ao mesmo grupo. Serviços avulsos podem ter cobrança própria.' : '',
     history: [audit('Cadastro criado', '', 'Equipe SL', offsetDate(reference, -28) + 'T15:00:00Z')],
@@ -304,6 +315,7 @@ function renderClient(area, ctx, client) {
     ...(client.address ? [['Endereço', client.address]] : []),
     ['Contato do atendimento', client.contactName], ['E-mail', client.email],
     ['Telefone', client.phone], ['Responsável pelo pagamento', client.payerName || client.contactName],
+    ['Responsável pela cobrança', client.collectionOwner],
   ]);
   const billing = !showFinance && (client.billingCompanyId || client.billingNote) ?
     '<section class="ops-billing"><div><h3>Recebimento mensal</h3>' +
@@ -311,10 +323,12 @@ function renderClient(area, ctx, client) {
     (client.billingCompanyId && !billingCompany ? '<p>A empresa pagadora vinculada está indisponível.</p>' : '') +
     (client.billingNote ? '<p class="ops-billing-note">' + esc(client.billingNote) + '</p>' : '') + '</div>' +
     (billingCompany ? action('Ficha da empresa pagadora', 'client-detail', billingCompany.id) : '') + '</section>' : '';
+  const statusLabel = client.status === 'provisional' ? 'Cadastro provisório' : client.status === 'archived' ? 'Cadastro arquivado' : 'Cadastro ativo';
+  const ownerSummary = client.collectionOwner ? ' · Responsável pela cobrança: ' + client.collectionOwner : '';
 
   area.innerHTML = '<div class="ops-back">' + action('Voltar para clientes', 'back-clients') + '</div>' +
     '<section class="panel ops-panel ops-client-profile"><header class="ops-heading"><div><h1>' + esc(client.name) + '</h1><p>' +
-      (client.status === 'provisional' ? 'Cadastro provisório' : client.status === 'archived' ? 'Cadastro arquivado' : 'Cadastro ativo') +
+      esc(statusLabel + ownerSummary) +
     '</p></div></header>' +
     (showFinance ? clientFinancePanel(ctx, client) : '') + '</section>' +
     (showFinance ? '<section class="panel ops-panel">' +
@@ -341,24 +355,40 @@ function renderClients(area, ctx) {
     return;
   }
 
+  const owners = collectionOwnerOptions(clients);
+  const initialOwner = typeof ctx.filters?.collectionOwner === 'string' ? ctx.filters.collectionOwner : '';
+  const ownerOptions = '<option value="">Todos os responsáveis</option>' +
+    owners.map(name => '<option value="' + esc(name) + '">' + esc(name) + '</option>').join('') +
+    '<option value="' + UNASSIGNED_COLLECTION_OWNER + '">Sem responsável</option>';
   area.innerHTML = '<section class="panel ops-panel">' +
-    sectionHeading('Cadastro de clientes', 'Consulte empresas, contatos e atendimentos.', action('Novo cliente', 'new-client', '', true)) +
-    '<div class="ops-toolbar">' + searchBox('Buscar cliente', 'Empresa, CNPJ, contato, município ou regime') +
+    sectionHeading('Cadastro de clientes', 'Consulte empresas, contatos, responsáveis pela cobrança e atendimentos.', action('Novo cliente', 'new-client', '', true)) +
+    '<div class="ops-toolbar">' + searchBox('Buscar cliente', 'Empresa, CNPJ, contato, responsável, município ou regime') +
+    '<select aria-label="Responsável pela cobrança" data-owner>' + ownerOptions + '</select>' +
     '<select aria-label="Situação do cadastro" data-status><option value="">Todas as situações</option><option value="active">Ativo</option><option value="provisional">Provisório</option></select></div>' +
     '<div data-list></div></section>';
   const search = area.querySelector('[data-search]');
+  const ownerFilter = area.querySelector('[data-owner]');
   const status = area.querySelector('[data-status]');
+  if (initialOwner) ownerFilter.value = initialOwner;
   const update = () => {
-    const list = clients.filter(entry => (!status.value || entry.status === status.value) &&
-      matchText([entry.name, entry.legalName, entry.tradeName, entry.contactName, entry.cnpj,
-        normalizedDocument(entry.cnpj), entry.municipality, entry.taxRegime].join(' '), search.value));
-    area.querySelector('[data-list]').innerHTML = table('Lista de clientes', ['Empresa', 'Contato', 'Situação', 'Atendimentos', 'Ação'], list.map(entry =>
+    const selectedOwner = ownerFilter.value;
+    const list = clients.filter(entry => {
+      if (status.value && entry.status !== status.value) return false;
+      const entryOwner = String(entry.collectionOwner ?? '').trim();
+      if (selectedOwner === UNASSIGNED_COLLECTION_OWNER && entryOwner) return false;
+      if (selectedOwner && selectedOwner !== UNASSIGNED_COLLECTION_OWNER && normalize(entryOwner) !== normalize(selectedOwner)) return false;
+      return matchText([entry.name, entry.legalName, entry.tradeName, entry.contactName, entry.collectionOwner, entry.cnpj,
+        normalizedDocument(entry.cnpj), entry.municipality, entry.taxRegime].join(' '), search.value);
+    });
+    area.querySelector('[data-list]').innerHTML = table('Lista de clientes', ['Empresa', 'Contato', 'Responsável pela cobrança', 'Situação', 'Atendimentos', 'Ação'], list.map(entry =>
       '<tr><td>' + companyLabel(entry) + '</td><td>' + esc(entry.contactName || '—') + '</td><td>' +
+      (entry.collectionOwner ? '<span class="ops-owner-tag">' + esc(entry.collectionOwner) + '</span>' : '<span class="ops-muted">—</span>') + '</td><td>' +
       (entry.status === 'provisional' ? badge('Provisório', 'amber') : badge('Ativo', 'green')) + '</td><td>' +
       ctx.state.operations.processes.filter(process => process.clientId === entry.id).length + '</td><td>' +
       action('Ver ficha', 'client-detail', entry.id) + '</td></tr>').join(''), 'Nenhum cliente encontrado.');
   };
   search.addEventListener('input', update);
+  ownerFilter.addEventListener('change', update);
   status.addEventListener('change', update);
   update();
 }
@@ -658,6 +688,20 @@ function editClient(ctx, client) {
   if (client?.billingCompanyId && !payers.some(entry => entry.id === client.billingCompanyId)) {
     payerOptions.push([client.billingCompanyId, 'Empresa vinculada indisponível']);
   }
+  const ownerSuggestions = collectionOwnerOptions(
+    ctx.state.operations.clients,
+    [...(ctx.teamMembers ?? []), ctx.actor].filter(name => name && name !== 'Equipe SL'),
+  );
+  const collectionOwnerField = '<div class="ops-wide ops-owner-field">' +
+    '<label><span>Responsável pela cobrança</span>' +
+    '<input name="collectionOwner" type="text" maxlength="150" list="ops-collection-owners" placeholder="Quem acompanha a cobrança desta empresa na SL" value="' + esc(client?.collectionOwner ?? '') + '"></label>' +
+    (ownerSuggestions.length
+      ? '<datalist id="ops-collection-owners">' + ownerSuggestions.map(name => '<option value="' + esc(name) + '"></option>').join('') + '</datalist>' +
+        '<div class="ops-owner-chips" role="group" aria-label="Sugestões de responsável pela cobrança">' +
+        ownerSuggestions.map(name => '<button type="button" class="ops-owner-chip" data-pick-owner="' + esc(name) + '" aria-pressed="' +
+          String(normalize(client?.collectionOwner) === normalize(name)) + '">' + esc(name) + '</button>').join('') + '</div>'
+      : '') +
+    '</div>';
   openForm(ctx, client ? 'Editar cadastro' : 'Novo cliente',
     'Informe os dados usados para acompanhar a empresa e o atendimento.',
     stringField('name', 'Nome exibido no painel', client?.name, { required: true }) +
@@ -673,6 +717,7 @@ function editClient(ctx, client) {
     stringField('payerName', 'Responsável pelo pagamento, se diferente', client?.payerName) +
     stringField('email', 'E-mail', client?.email, { type: 'email' }) +
     stringField('phone', 'Telefone', client?.phone, { type: 'tel', maxlength: 30 }) +
+    collectionOwnerField +
     selectField('billingCompanyId', 'Empresa que centraliza o pagamento mensal', payerOptions, client?.billingCompanyId, { wide: true }) +
     textAreaField('billingNote', 'Observação sobre o recebimento mensal', client?.billingNote, { rows: 2 }) +
     '<fieldset class="ops-agreement-fields ops-wide"><legend>Dados para o contrato</legend>' +
@@ -708,6 +753,23 @@ function editClient(ctx, client) {
       ctx.navigate('clientes', { clientId: id });
       notifyAction(client ? 'Cadastro atualizado.' : 'Empresa cadastrada.');
       if (!client) return agreementPreview(ctx, company, issuerCpf);
+    }, form => {
+      const ownerInput = form.elements.collectionOwner;
+      const chips = [...form.querySelectorAll('[data-pick-owner]')];
+      if (!ownerInput || !chips.length) return;
+      const syncChips = () => {
+        const current = normalize(ownerInput.value);
+        for (const chip of chips) chip.setAttribute('aria-pressed', String(current === normalize(chip.dataset.pickOwner)));
+      };
+      ownerInput.addEventListener('input', syncChips);
+      for (const chip of chips) {
+        chip.addEventListener('click', () => {
+          const picked = chip.dataset.pickOwner;
+          ownerInput.value = normalize(ownerInput.value) === normalize(picked) ? '' : picked;
+          syncChips();
+          ownerInput.focus();
+        });
+      }
     });
 }
 

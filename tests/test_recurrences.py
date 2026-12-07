@@ -54,10 +54,23 @@ class RecurrencesTests(TestCase):
         [issued] = recurrences._preview_rows(self.state, [{**self.rule, 'active': False}], {'payer': 'manual-1'}, '2026-02')
         self.assertEqual((issued['status'], issued['titleId'], issued['amount']), ('issued', 'correction-1', 67_000))
 
-    def test_linked_company_is_ineligible_and_month_selection_handles_december(self):
+    def test_linked_company_is_ineligible_and_month_selection_handles_future_window(self):
         self.payer['billingCompanyId'] = 'other'
         [blocked] = recurrences._preview_rows(self.state, [self.rule], {}, '2026-02')
         self.assertEqual(blocked['status'], 'unavailable')
+        recurrences._validate_competence('2026-12', date(2026, 12, 31))
         recurrences._validate_competence('2027-01', date(2026, 12, 31))
-        with self.assertRaises(database.InvalidSnapshot):
-            recurrences._validate_competence('2027-02', date(2026, 12, 31))
+        recurrences._validate_competence('2027-12', date(2026, 12, 31))
+        recurrences._validate_competence('2027-01', date(2026, 7, 12))
+        for invalid in ('2026-11', '2028-01'):
+            with self.subTest(invalid=invalid), self.assertRaises(database.InvalidSnapshot):
+                recurrences._validate_competence(invalid, date(2026, 12, 31))
+
+    def test_next_month_due_offset_computes_payment_in_following_month(self):
+        next_month_rule = {**self.rule, 'dueDay': 10, 'dueMonthOffset': 1, 'startMonth': '2026-12'}
+        [december_row] = recurrences._preview_rows(self.state, [next_month_rule], {}, '2026-12')
+        self.assertEqual((december_row['status'], december_row['dueDate']), ('ready', '2027-01-10'))
+
+        short_february_rule = {**self.rule, 'dueDay': 31, 'dueMonthOffset': 1, 'startMonth': '2026-12'}
+        [january_row] = recurrences._preview_rows(self.state, [short_february_rule], {}, '2027-01')
+        self.assertEqual((january_row['status'], january_row['dueDate']), ('ready', '2027-02-28'))

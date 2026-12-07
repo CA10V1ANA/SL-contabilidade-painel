@@ -1,6 +1,6 @@
-import { money, shortDate } from './finance.js';
+import { localDate, money, shortDate } from './finance.js';
 import { notifyAction } from './action-feedback.js';
-import { companyOptionLabel, escapeHtml as e } from './shared.js';
+import { companyOptionLabel, dateLabel, escapeHtml as e, titleCase } from './shared.js';
 import { recurrenceMonths } from './recurrence-preview';
 
 const category = 'Honorários contábeis';
@@ -13,7 +13,14 @@ const labels = {
 };
 
 function labelMonth(month) {
-  return monthLabel.format(new Date(month + '-01T12:00:00Z'));
+  return titleCase(monthLabel.format(new Date(month + '-01T12:00:00Z')));
+}
+
+function formatDueDate(isoDate) {
+  if (!isoDate) return '—';
+  const currentYear = localDate().slice(0, 4);
+  if (isoDate.slice(0, 4) === currentYear) return shortDate(isoDate);
+  return dateLabel(isoDate, { day: '2-digit', month: 'short', year: 'numeric' }).replaceAll('.', '');
 }
 
 function option(id, name, selected) {
@@ -46,13 +53,13 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
   container.innerHTML = `
     ${canWrite ? `<section class="fin-rec-section" aria-labelledby="rec-batch-heading" data-rec-section="batch" ${view === 'batch' ? '' : 'hidden'}>
       <header class="fin-section-header">
-        <h2 id="rec-batch-heading" tabindex="-1">Lote do mês</h2>
+        <div><h2 id="rec-batch-heading" tabindex="-1">Lote do mês</h2><p>Escolha a competência (atual ou próximos 12 meses) para revisar e gerar as mensalidades.</p></div>
         <button type="button" class="fin-text-button" data-rec-view="config" aria-controls="rec-config">Configurar mensalidades</button>
       </header>
       <div class="fin-rec-body">
         ${companyFilter}
         <form class="fin-rec-controls" data-rec-month>
-          <label>Mês de referência<select name="competence">${months.map(month => option(month, labelMonth(month), savedView.month ?? months[0])).join('')}</select></label>
+          <label>Competência<select name="competence">${months.map(month => option(month, labelMonth(month), savedView.month ?? months[0])).join('')}</select></label>
           <button type="submit" class="button button-primary">Revisar lote</button>
         </form>
         <div data-rec-preview tabindex="-1"></div>
@@ -60,7 +67,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     </section>` : ''}
     <section class="fin-rec-section" id="rec-config" aria-labelledby="rec-rules-heading" data-rec-section="config" ${view === 'config' ? '' : 'hidden'}>
       <header class="fin-section-header">
-        <h2 id="rec-rules-heading" tabindex="-1">${canWrite ? 'Configurar mensalidades' : 'Mensalidades'}</h2>
+        <div><h2 id="rec-rules-heading" tabindex="-1">${canWrite ? 'Configurar mensalidades' : 'Mensalidades'}</h2><p>Defina o valor mensal, o dia e se o vencimento ocorre no mesmo mês ou no mês seguinte à competência.</p></div>
         ${canWrite ? '<button type="button" class="fin-text-button" data-rec-view="batch">Voltar ao lote</button>' : ''}
       </header>
       <div class="fin-rec-body">
@@ -113,9 +120,10 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
       const payer = ctx.state.operations.clients.find(item => item.id === rule.payerId);
       const account = accounts.find(item => item.id === rule.accountId);
       const blocked = !payers.some(item => item.id === rule.payerId) || !account;
+      const dueTiming = rule.dueMonthOffset === 1 ? ' (mês seguinte)' : '';
       return `<li class="fin-rec-rule">
         <div><strong>${e(payer?.name ?? rule.payerId)}</strong><small>${e(rule.description)} · ${e(account?.name ?? 'Conta indisponível')}</small></div>
-        <div><strong>${money(rule.amount)}</strong><small>Dia ${e(rule.dueDay)} · Desde ${e(labelMonth(rule.startMonth))}</small></div>
+        <div><strong>${money(rule.amount)}</strong><small>Dia ${e(rule.dueDay)}${dueTiming} · Desde ${e(labelMonth(rule.startMonth))}</small></div>
         <div><span class="fin-rec-state">${blocked ? 'Indisponível' : rule.active ? 'Ativa' : 'Pausada'}</span>
         ${canWrite && !blocked ? '<button type="button" class="fin-text-button" data-rec-edit="' + e(rule.payerId) + '">Editar<span class="sr-only"> mensalidade de ' + e(payer?.name ?? rule.payerId) + '</span></button>' : ''}</div>
       </li>`;
@@ -143,6 +151,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
     const eligible = payers.filter(payer => rule ? payer.id === rule.payerId :
       (!client || payer.id === client.id) && !rules.rules.some(item => item.payerId === payer.id));
     const selected = rule?.payerId ?? client?.id ?? (eligible.length === 1 ? eligible[0].id : '');
+    const dueMonthOffset = String(rule?.dueMonthOffset ?? 0);
     editor.innerHTML = `<form class="fin-rec-editor" data-rec-save>
       <h3>${rule ? 'Editar mensalidade' : 'Nova mensalidade'}</h3>
       <div class="fin-form-grid">
@@ -154,6 +163,13 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
         <label>Valor mensal (R$)<input name="amount" inputmode="decimal" placeholder="0,00" required value="${rule ? e(inputAmount(rule.amount)) : ''}"></label>
         <label>Conta prevista<select name="accountId" required>${option('', 'Selecione a conta', rule?.accountId ?? (accounts.length === 1 ? accounts[0].id : ''))}${accounts.map(account => option(account.id, account.name, rule?.accountId ?? (accounts.length === 1 ? accounts[0].id : ''))).join('')}</select></label>
         <label>Dia de vencimento<input type="number" name="dueDay" min="1" max="31" required value="${e(rule?.dueDay ?? 10)}"><small>Em meses mais curtos, vale o último dia do mês.</small></label>
+        <label>Vencimento em relação à competência
+          <select name="dueMonthOffset">
+            ${option('0', 'Mesmo mês da competência', dueMonthOffset)}
+            ${option('1', 'Mês seguinte à competência', dueMonthOffset)}
+          </select>
+          <small>Use "mês seguinte" quando a competência de dezembro vence em janeiro.</small>
+        </label>
         <label>Mês de início<input type="month" name="startMonth" required value="${e(rule?.startMonth ?? months[0])}"></label>
         <label>Situação<select name="active">${option('true', 'Ativa', String(rule?.active ?? true))}${option('false', 'Pausada', String(rule?.active ?? true))}</select></label>
       </div>
@@ -186,7 +202,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
         ${rows.map(row => `<li class="fin-rec-row">
           <div class="fin-rec-company">${row.status === 'ready' ? '<input type="checkbox" name="payerIds" aria-label="' + e('Incluir mensalidade de ' + row.payerName) + '" value="' + e(row.payerId) + '"' + ((selection ? selection.has(row.payerId) : ++checked <= batchLimit) ? ' checked' : '') + '>' : ''}
             <div><strong>${e(row.payerName)}</strong><small>${e(row.accountName || 'Conta indisponível')}</small></div></div>
-          <div><strong>${money(row.amount)}</strong><small>Vence ${e(shortDate(row.dueDate))}</small></div>
+          <div><strong>${money(row.amount)}</strong><small>Vence ${e(formatDueDate(row.dueDate))}</small></div>
           <div><span class="fin-rec-state">${e(labels[row.status])}</span>
             ${row.titleId ? '<button type="button" class="fin-text-button" data-title="' + e(row.titleId) + '">Abrir cobrança<span class="sr-only"> de ' + e(row.payerName) + '</span></button>' : ''}</div>
         </li>`).join('')}
@@ -210,12 +226,11 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
       reviewButton.classList.toggle('button-primary', !hasPreview);
       reviewButton.classList.toggle('button-secondary', hasPreview);
       if (!hasPreview) {
-        preview.replaceChildren();
-        if (focus && container.isConnected && view === 'batch') {
-          notifyAction(accounts.length
-            ? 'Nenhuma mensalidade neste lote. Abra Configurar mensalidades para cadastrar uma.'
-            : 'Nenhuma mensalidade neste lote. Cadastre uma conta financeira antes de configurar as mensalidades.', 'warning');
-        }
+        preview.innerHTML = `<div class="fin-rec-empty-box"><p class="fin-rec-empty">${accounts.length
+          ? 'Nenhuma mensalidade configurada para este lote.'
+          : 'Cadastre uma conta financeira antes de configurar as mensalidades.'}</p>
+          ${accounts.length ? '<button type="button" class="button button-secondary" data-rec-view="config">Configurar mensalidades</button>'
+            : '<button type="button" class="button button-primary" data-setup-account>Cadastrar conta financeira</button>'}</div>`;
         return true;
       }
       renderBatch(rows, selection);
@@ -282,6 +297,7 @@ export function mountRecurrences(container, ctx, { scope, canWrite, amountInCent
       rules = await api.save(payerId, {
         revision: rules.revision, description: values.description.trim(), amount,
         accountId: values.accountId, dueDay: Number(values.dueDay),
+        dueMonthOffset: Number(values.dueMonthOffset || 0),
         startMonth: values.startMonth, active: values.active === 'true',
       });
       renderRules(rules);
